@@ -1,11 +1,9 @@
 package gateway
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -324,10 +322,7 @@ func TestCodexSocketErrorIsItsStatus(t *testing.T) {
 // A socket the backend closes before the reply's end is a cut stream,
 // not a whole one.
 func TestCodexSocketClosedEarlyIsCut(t *testing.T) {
-	var diagnostics bytes.Buffer
-	writer := log.Writer()
-	log.SetOutput(&diagnostics)
-	t.Cleanup(func() { log.SetOutput(writer) })
+	diagnostics := catchLog(t)
 	socketOn(t)
 	f := &fakeSocketBackend{frames: func(socketTurn) []string {
 		return wholeReply(socketTurn{})[:5]
@@ -361,10 +356,7 @@ func TestCodexSocketCloseDiagnostics(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			socketOn(t)
-			var diagnostics bytes.Buffer
-			writer := log.Writer()
-			log.SetOutput(&diagnostics)
-			t.Cleanup(func() { log.SetOutput(writer) })
+			diagnostics := catchLog(t)
 			f := &fakeSocketBackend{closeWith: tc.code, closeReason: "PRIVATE_PEER_REASON", drop: tc.drop, frames: func(socketTurn) []string {
 				return wholeReply(socketTurn{})[:5]
 			}}

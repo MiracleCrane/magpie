@@ -43,6 +43,10 @@ type balanceSource struct {
 	// split, when set, reads what the balance is made of (granted and
 	// topped up), told under it on the card
 	split func(body []byte) []BalancePart
+	// keyed, when set, reads the body in place of read, with the key the
+	// balance was asked with, for a reply that needs another of the key's
+	// reads to be understood
+	keyed func(ctx context.Context, key string, body []byte) (string, error)
 }
 
 // balanceSourceOf is the provider's own endpoint when it named one, else
@@ -54,7 +58,7 @@ func balanceSourceOf(p Provider) (balanceSource, bool) {
 		// a token saved beside it (a new-api relay's access token, its
 		// /api/user/self telling the account's quota) is asked with
 		// instead of the key
-		return balanceSource{p.BalanceURL, func(b []byte) (string, error) { return readBalancePath(b, path) }, p.BalanceToken, nil, nil}, true
+		return balanceSource{p.BalanceURL, func(b []byte) (string, error) { return readBalancePath(b, path) }, p.BalanceToken, nil, nil, nil}, true
 	}
 	if src, ok := zhipuBalanceSource(p); ok {
 		return src, true
@@ -63,33 +67,33 @@ func balanceSourceOf(p Provider) (balanceSource, bool) {
 	for _, h := range hosts {
 		switch h {
 		case "api.deepseek.com":
-			return balanceSource{"https://api.deepseek.com/user/balance", readDeepSeek, "", nil, readDeepSeekSplit}, true
+			return balanceSource{"https://api.deepseek.com/user/balance", readDeepSeek, "", nil, readDeepSeekSplit, nil}, true
 		case "api.moonshot.cn":
-			return balanceSource{"https://api.moonshot.cn/v1/users/me/balance", readMoonshot("¥"), "", nil, nil}, true
+			return balanceSource{"https://api.moonshot.cn/v1/users/me/balance", readMoonshot("¥"), "", nil, nil, nil}, true
 		case "api.moonshot.ai":
-			return balanceSource{"https://api.moonshot.ai/v1/users/me/balance", readMoonshot("$"), "", nil, nil}, true
+			return balanceSource{"https://api.moonshot.ai/v1/users/me/balance", readMoonshot("$"), "", nil, nil, nil}, true
 		case "openrouter.ai":
-			return balanceSource{"https://openrouter.ai/api/v1/credits", readOpenRouter, "", nil, nil}, true
+			return balanceSource{"https://openrouter.ai/api/v1/credits", readOpenRouter, "", nil, nil, nil}, true
 		case "api.siliconflow.cn":
-			return balanceSource{"https://api.siliconflow.cn/v1/user/info", readSiliconFlow("¥"), "", siliconFlowGone("https://cloud.siliconflow.cn", " (余额充值 → 代金券)"), nil}, true
+			return balanceSource{"https://api.siliconflow.cn/v1/user/info", readSiliconFlow("¥"), "", siliconFlowGone("https://cloud.siliconflow.cn", " (余额充值 → 代金券)"), nil, nil}, true
 		case "api.siliconflow.com":
-			return balanceSource{"https://api.siliconflow.com/v1/user/info", readSiliconFlow("$"), "", siliconFlowGone("https://cloud.siliconflow.com", ""), nil}, true
+			return balanceSource{"https://api.siliconflow.com/v1/user/info", readSiliconFlow("$"), "", siliconFlowGone("https://cloud.siliconflow.com", ""), nil, nil}, true
 		case "api.stepfun.com":
-			return balanceSource{"https://api.stepfun.com/v1/accounts", readStepFun("¥"), "", nil, nil}, true
+			return balanceSource{"https://api.stepfun.com/v1/accounts", readStepFun("¥"), "", nil, nil, nil}, true
 		case "api.stepfun.ai":
-			return balanceSource{"https://api.stepfun.ai/v1/accounts", readStepFun("$"), "", nil, nil}, true
+			return balanceSource{"https://api.stepfun.ai/v1/accounts", readStepFun("$"), "", nil, nil, nil}, true
 		case "api.commandcode.ai":
-			return balanceSource{"https://api.commandcode.ai/alpha/billing/credits", readCommandCode, "", nil, nil}, true
+			return balanceSource{"https://api.commandcode.ai/alpha/billing/credits", readCommandCode, "", nil, nil, cmdKeyBalance}, true
 		case "api-inference.modelscope.cn":
-			return balanceSource{modelScopeBalanceURL, readModelScope, "", nil, nil}, true
+			return balanceSource{modelScopeBalanceURL, readModelScope, "", nil, nil, nil}, true
 		case "ollama.com":
 			// the credits bought past the plan's allowance (#1888)
-			return balanceSource{ollamaBalanceURL, readOllamaCredits, "", nil, nil}, true
+			return balanceSource{ollamaBalanceURL, readOllamaCredits, "", nil, nil, nil}, true
 		case "aihubmix.com":
 			if p.BalanceToken != "" {
-				return balanceSource{"https://aihubmix.com/api/user/self", readAiHubMixAccount, p.BalanceToken, nil, nil}, true
+				return balanceSource{"https://aihubmix.com/api/user/self", readAiHubMixAccount, p.BalanceToken, nil, nil, nil}, true
 			}
-			return balanceSource{aiHubMixKeyRemain, readAiHubMix, "", nil, nil}, true
+			return balanceSource{aiHubMixKeyRemain, readAiHubMix, "", nil, nil, nil}, true
 		}
 	}
 	return balanceSource{}, false
@@ -148,6 +152,41 @@ const (
 	// tells what is left on it (remaining, USD) without a login
 	sub2APIKeyUsage = "/v1/usage"
 )
+
+// newAPIUserQuotaPath is the account's quota in new-api's key query, told
+// to a key the relay lets ask it ("Allow querying user quota" on the key:
+// token.AllowUserQuotaQuery, data.user_quota in controller/token.go's
+// GetTokenUsage), in the same units.
+const newAPIUserQuotaPath = "$data.user_quota.total_available / 500000"
+
+// newAPIKeyField is the field of new-api's key query read for the reply
+// b, and whether it is the account's. A key with a quota of its own is
+// told what is left of it (data.total_available). An unlimited key has
+// none to tell: new-api keeps counting its remain_quota down past 0 and
+// never holds it there (model/token.go), so it was shown as a balance of
+// $0 or less. The account's is read in its place when the relay tells it
+// (data.user_quota), else the key is said to tell no balance.
+func newAPIKeyField(b []byte) (string, bool, error) {
+	var r struct {
+		Data struct {
+			Unlimited bool `json:"unlimited_quota"`
+			UserQuota *struct {
+				Available *float64 `json:"total_available"`
+			} `json:"user_quota"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(b, &r) != nil || !r.Data.Unlimited {
+		return newAPIKeyPath, false, nil
+	}
+	if r.Data.UserQuota != nil && r.Data.UserQuota.Available != nil {
+		return newAPIUserQuotaPath, true, nil
+	}
+	return "", false, errNewAPIUnlimitedKey
+}
+
+// errNewAPIUnlimitedKey is an unlimited new-api key whose relay keeps the
+// account's quota from it.
+var errNewAPIUnlimitedKey = errors.New("this key has no quota of its own (unlimited), so the relay tells it no balance: turn on \"Allow querying user quota\" for the key on the relay's site, or give the account's access token and user ID in the key's Advanced")
 
 // tokenQueries are the account queries that only a balance token can
 // ask, each with the same panel's query for a key and the field magpie
@@ -549,7 +588,7 @@ func zhipuBalanceSource(p Provider) (balanceSource, bool) {
 		sign = "$"
 	}
 	u := "https://" + host + zhipuAccountReport
-	return balanceSource{u, readZhipuBalance(u, sign, payg), "", nil, nil}, true
+	return balanceSource{u, readZhipuBalance(u, sign, payg), "", nil, nil, nil}, true
 }
 
 // zhipuAccountReport is the account report's path on both hosts.
@@ -671,9 +710,10 @@ func readModelScope(b []byte) (string, error) {
 }
 
 // readAiHubMix: {"object":"list","total_usage":12.5}, what is left on the
-// key in dollars, despite the name. A key without a limit answers -1 of
-// AiHubMix's units ($1 is 500000 of them): it has no balance of its own, and
-// the account's is told only to the account's access token, not to a key.
+// key in dollars, despite the name. A key without a limit has no balance
+// of its own: AiHubMix answered it -1 of its units ($1 is 500000 of them),
+// and now 100000000 dollars (#7434). The account's balance is told only to
+// the account's management key (readAiHubMixAccount), not to a key.
 func readAiHubMix(b []byte) (string, error) {
 	var r struct {
 		Remain any `json:"total_usage"`
@@ -685,27 +725,59 @@ func readAiHubMix(b []byte) (string, error) {
 	if !ok {
 		return "", errors.New("no balance in the reply")
 	}
-	if v < 0 {
-		return "", errors.New("this key has no limit, and AiHubMix tells a key only what is left on it: give magpie the account's access token (AiHubMix → Settings → Generate System Access Token) in this provider's settings to see the account's balance, or give the key a limit in AiHubMix's console")
+	if v < 0 || v == 100_000_000 {
+		return "", errors.New("this key has no limit: add the account's management key (AiHubMix → Developer → Management Key) in this provider's settings to see the account's balance, or give the API key a limit in AiHubMix's console")
 	}
 	return money("$", v), nil
 }
 
-// readCommandCode: the dollars left on a Command Code key's account, the
-// month's credits and the bought and free ones (see cmdCredits), as the
-// CLI's totalRemaining. The plan's 5-hour and weekly windows are a card
-// of their own with meters and resets (readCommandCodePlan), not words
-// squeezed into this amount.
+// readCommandCode reads the dollars left on a Command Code key's account
+// (see cmdCredits): bought and free credits, and the month's only on a
+// known dollar plan. Go, GOAT and Pro spend usage-value credits instead
+// of dollars, and a plan cmdPlans doesn't list has no known dollar value
+// for its month either.
 func readCommandCode(b []byte) (string, error) {
 	var c cmdCredits
 	if err := json.Unmarshal(b, &c); err != nil {
 		return "", err
+	}
+	return cmdBalanceOf(c)
+}
+
+func cmdBalanceOf(c cmdCredits) (string, error) {
+	_, monthly, units := cmdPlanOf(c.Credits.PlanID)
+	if left, _ := number(c.Credits.Monthly); left != 0 && (monthly == 0 || units) {
+		c.Credits.Monthly = nil
 	}
 	_, left, ok := cmdLeft(c)
 	if !ok {
 		return "", errors.New("no balance in the reply")
 	}
 	return money("$", left), nil
+}
+
+// errCmdPlanUnread: a month of credits whose plan, and so whose unit, can't
+// be told. The month is neither added nor dropped: Balance answers with
+// this, and the card keeps its last good amount.
+var errCmdPlanUnread = errors.New("the plan couldn't be read, so the month's credits have no known unit")
+
+// cmdKeyBalance is the keyed preset's balance (balanceSource.keyed). The
+// credits reply usually leaves the plan out, so a month left is told by the
+// key's plan, the one its windows read (cmdKeyPlan); a month of zero needs
+// no plan.
+func cmdKeyBalance(ctx context.Context, key string, b []byte) (string, error) {
+	var c cmdCredits
+	if err := json.Unmarshal(b, &c); err != nil {
+		return "", err
+	}
+	if monthly, ok := number(c.Credits.Monthly); ok && monthly > 0 && c.Credits.PlanID == "" {
+		id, _, known := cmdKeyPlan(ctx, key)
+		if !known {
+			return "", errCmdPlanUnread
+		}
+		c.Credits.PlanID = id
+	}
+	return cmdBalanceOf(c)
 }
 
 // readAiHubMixAccount: {"success":true,"data":{"quota":2500000,…}}, the
@@ -1392,7 +1464,10 @@ func balanceRead(ctx context.Context, p Provider) (amount string, parts, split [
 	if !ok && probesBalance(p) {
 		// a relay added by hand: its balance where relays tell it, or
 		// no card (balance_probe.go)
-		u, found := probeBalance(ctx, p)
+		u, found, probeErr := probeBalance(ctx, p)
+		if probeErr != nil {
+			return "", nil, nil, nil, false, true, probeErr
+		}
 		if !found {
 			return "", nil, nil, nil, false, false, errNoBalance
 		}
@@ -1444,6 +1519,9 @@ func balanceRead(ctx context.Context, p Provider) (amount string, parts, split [
 		}
 	}
 	req.Header.Set("Accept", "application/json")
+	if err := balanceReadLimits.take(ctx, req.URL.String()); err != nil {
+		return "", nil, nil, nil, false, true, err
+	}
 	res, err := Keyed(http.DefaultClient).Do(req)
 	if err != nil {
 		if k := url.QueryEscape(p.Key); k != "" && strings.Contains(err.Error(), k) {
@@ -1454,6 +1532,13 @@ func balanceRead(ctx context.Context, p Provider) (amount string, parts, split [
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode == http.StatusTooManyRequests {
+		if err := balanceReadLimits.rateLimited(req.URL.String(), res.Header.Get("Retry-After"), b); err != nil {
+			return "", nil, nil, nil, false, true, err
+		}
+	} else {
+		balanceReadLimits.clear(req.URL.String())
+	}
 	if msg, refused := balanceRefusal(b); refused {
 		// said as the relay says it, whatever the status: not a field
 		// missing from a reply that was never the balance
@@ -1483,8 +1568,16 @@ func balanceRead(ctx context.Context, p Provider) (amount string, parts, split [
 		if sub2APIKeyLimits(p) {
 			ws, _ = readSub2APIKeyLimits(b)
 		}
+		path, ownWide := balancePathOf(p), false
+		if strings.TrimSpace(p.BalancePath) == "" && balanceURLPath(p.BalanceURL) == newAPIKeyUsage {
+			// new-api's key query, as the key is: its own quota, or the
+			// account's where the key has none of its own
+			if path, ownWide, err = newAPIKeyField(b); err != nil {
+				return "", nil, nil, nil, false, true, err
+			}
+		}
 		// the field the user wrote: its amounts each apart, as well
-		if parts, err = readBalanceParts(b, balancePathOf(p)); err != nil {
+		if parts, err = readBalanceParts(b, path); err != nil {
 			if len(ws) > 0 && strings.TrimSpace(p.BalancePath) == "" {
 				// a key given limits and no quota of its own has no
 				// "remaining": its windows are what it has left
@@ -1492,9 +1585,13 @@ func balanceRead(ctx context.Context, p Provider) (amount string, parts, split [
 			}
 			return "", nil, nil, nil, false, true, err
 		}
-		return joinBalanceParts(parts), parts, nil, ws, balanceAccountWide(p, src, b), true, nil
+		return joinBalanceParts(parts), parts, nil, ws, ownWide || balanceAccountWide(p, src, b), true, nil
 	}
-	amount, err = src.read(b)
+	if src.keyed != nil {
+		amount, err = src.keyed(ctx, p.Key, b)
+	} else {
+		amount, err = src.read(b)
+	}
 	if err == nil && src.split != nil {
 		split = src.split(b)
 	}
@@ -1654,6 +1751,9 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 		user string
 		// own: the key's balance typed by hand, with nothing to ask
 		own bool
+		// account: asked with the key's own account token, at the
+		// panel's account query (keyAccountQuery)
+		account bool
 	}
 	var jobs []job
 	for _, p := range All() {
@@ -1666,15 +1766,23 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 			// a key with a balance the user typed: what is left of it
 			if p.TakesOwnBalance() {
 				for _, k := range ownBalanceKeys(p) {
-					jobs = append(jobs, job{k.p, k.user, true})
+					jobs = append(jobs, job{k.p, k.user, true, false})
 				}
+			}
+			continue
+		}
+		if !zen && hasKeyBalanceAuth(p) {
+			// keys of more than one account, each asked with its own
+			// account's token, or the provider's (key_balance_auth.go)
+			for _, k := range keyBalanceAuthJobs(p, ok) {
+				jobs = append(jobs, job{p: k.p, user: k.user, account: k.account})
 			}
 			continue
 		}
 		others := 0
 		if src.token != "" || zen {
 			// the account's balance is the same whichever key asks
-			jobs = append(jobs, job{p, "", false})
+			jobs = append(jobs, job{p, "", false, false})
 			continue
 		}
 		for _, k := range p.Keys {
@@ -1688,7 +1796,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 		keyCard := func(q Provider) bool { return !ok || hasBalanceSource(q) }
 		if others == 0 {
 			if keyCard(p.atKeyPlan(p.KeyPlan)) {
-				jobs = append(jobs, job{p, "", false})
+				jobs = append(jobs, job{p, "", false, false})
 			}
 			continue
 		}
@@ -1699,7 +1807,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 		// each key asked at its own plan's host (KeyAccount.Plan):
 		// SiliconFlow's China key and its international one
 		if q := p.atKeyPlan(p.KeyPlan); keyCard(q) {
-			jobs = append(jobs, job{q, first, false})
+			jobs = append(jobs, job{q, first, false, false})
 		}
 		for _, k := range p.Keys {
 			if k.Off || k.Key == "" || k.Key == p.Key {
@@ -1714,7 +1822,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 			if name == "" {
 				name = Mask(k.Key)
 			}
-			jobs = append(jobs, job{q, name, false})
+			jobs = append(jobs, job{q, name, false, false})
 		}
 	}
 	jobs = slices.DeleteFunc(jobs, func(j job) bool {
@@ -1743,9 +1851,14 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 					q.Balance = amount
 					now := time.Now()
 					q.ReadAt = &now
+					// what routing goes by, read just now (KeyAllowance)
+					noteKeyAllowance(j.p, ws, now)
 				}
 				out[i] = keepReading(ctx, q, keyTag("balance", j.p.Key))
 				return
+			}
+			if j.account {
+				j.p = keyAccountQuery(ctx, j.p)
 			}
 			amount, parts, split, ws, wide, _, err := balanceRead(ctx, j.p)
 			if errors.Is(err, errNoBalance) {

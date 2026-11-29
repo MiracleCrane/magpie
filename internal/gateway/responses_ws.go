@@ -530,9 +530,9 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 		interruptedID := t.interruptedID
 		t.mu.Unlock()
 		if interruptedID != "" {
-			// The interrupt acknowledgement sends an empty output. Keep only
-			// the input so that naming this response continues the same
-			// conversation without replaying discarded partial output.
+			// The interrupt acknowledgement sends an empty output, so keep only
+			// the input so naming this response continues the conversation
+			// without replaying discarded partial output
 			rs.keep(interruptedID, held, fresh, nil)
 		}
 		return

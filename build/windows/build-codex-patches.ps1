@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$Go = 'go',
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$BaseVersion = '0.1.4777'
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$BaseVersion
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -10,7 +10,6 @@ $destination = [IO.Path]::GetFullPath($OutputDirectory)
 if ($destination.StartsWith($repo + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Keep build output outside the source worktree.'
 }
-$version = 'dev-lzc-' + $BaseVersion
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 function Invoke-Go([string[]]$Arguments) {
     & $Go @Arguments
@@ -21,6 +20,16 @@ try {
     if ((git branch --show-current) -ne 'lzc/codex-patches') { throw 'Build from lzc/codex-patches.' }
     $revision = git rev-parse HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Could not read source revision.' }
+    $tag = git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD
+    if ($LASTEXITCODE -ne 0 -or $tag -notmatch '^v(\d+\.\d+\.\d+)$') {
+        throw 'Could not resolve an upstream version tag for HEAD. Fetch the upstream tags first.'
+    }
+    $detectedVersion = $Matches[1]
+    if ($BaseVersion -and $BaseVersion -ne $detectedVersion) {
+        throw "BaseVersion $BaseVersion does not match upstream tag $tag for HEAD."
+    }
+    $BaseVersion = $detectedVersion
+    $version = 'dev-lzc-' + $BaseVersion
     $resources = Join-Path $repo 'rsrc_windows_amd64.syso'
     $packed = Join-Path $repo 'internal/gui/assets.zip'
     $launcher = Join-Path $repo 'internal/update/launcher-amd64.com'

@@ -36,19 +36,19 @@ type codexUploadFrameRead struct {
 func (b *codexSocketBody) startRead() <-chan codexUploadFrameRead {
 	next := make(chan codexUploadFrameRead, 1)
 	go func() {
-		typ, data, err := b.c.Read(b.ctx)
+		typ, data, err := b.k.next(b.ctx)
 		next <- codexUploadFrameRead{typ, data, err}
 	}()
 	return next
 }
 
-// coder/websocket handles control frames only while reading. A metadata
-// frame may arrive before the upload ends: keep it in order and resume
-// the read so that subsequent Ping/Pong frames can still make progress.
+// Use the upstream socket pump as the sole reader. A metadata frame
+// can arrive before the upload ends; drain and queue it in order so
+// the pump can keep answering control frames during the write.
 func (b *codexSocketBody) upload(data []byte) error {
 	sent := make(chan error, 1)
 	b.reading = b.startRead()
-	go func() { sent <- writeCodexUpload(b.ctx, b.c, data) }()
+	go func() { sent <- writeCodexUpload(b.ctx, b.k.c, data) }()
 	size := 0
 	for {
 		select {
@@ -100,7 +100,7 @@ func (b *codexSocketBody) nextFrame() (websocket.MessageType, []byte, error) {
 		next = <-b.reading
 		b.reading = nil
 	default:
-		return b.c.Read(b.ctx)
+		return b.k.next(b.ctx)
 	}
 	return next.typ, next.data, next.err
 }

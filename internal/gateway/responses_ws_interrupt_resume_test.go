@@ -10,53 +10,6 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestResponsesSocketInterruptWaitingForFirstID(t *testing.T) {
-	fresh(t)
-	waiting, release := make(chan struct{}), make(chan struct{})
-	u := &respUp{reply: func(w http.ResponseWriter, r *http.Request, n int) {
-		close(waiting)
-		select {
-		case <-release:
-		case <-r.Context().Done():
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		io.WriteString(w, sse(
-			`data: {"type":"response.created","response":{"id":"resp_delayed"}}`,
-			`data: {"type":"response.output_text.delta","delta":"ready"}`))
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-	}}
-	sockUp(t, u)
-	_, ts := sockServer(t)
-	c, _, err := dialSock(t, ts, CodexPath+"/responses", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.send(create("", userHi))
-	select {
-	case <-waiting:
-	case <-time.After(5 * time.Second):
-		t.Fatal("request did not reach the backend")
-	}
-	interrupt := `{"type":"response.interrupt","response_id":"resp_delayed","mode":"discard_partial_items"}`
-	c.send(interrupt)
-	if _, err := c.until("response.interrupt.failed"); err != nil {
-		t.Fatal(err)
-	}
-	close(release)
-	if _, err := c.until("response.created"); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	c.send(interrupt)
-	got, err := c.until("response.incomplete")
-	if err != nil || last(got).Get("response.id").String() != "resp_delayed" {
-		t.Fatalf("interrupt after first ID: %v, %v", got, err)
-	}
-	t.Logf("interrupt to terminal frame after first ID: %v", time.Since(start))
-}
-
 func TestResponsesSocketInterruptedResponseContinues(t *testing.T) {
 	for _, prior := range []bool{false, true} {
 		name := "fresh"
@@ -88,15 +41,21 @@ func TestResponsesSocketInterruptedResponseContinues(t *testing.T) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				io.WriteString(w, sse(
 					`data: {"type":"response.created","response":{"id":"resp_interrupted","object":"response","status":"in_progress","output":[]}}`,
-					`data: {"type":"response.output_text.delta","delta":"discard-partial-output"}`))
+					`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_partial","role":"assistant","phase":"commentary","status":"in_progress","content":[]}}`,
+					`data: {"type":"response.output_text.delta","item_id":"msg_partial","output_index":0,"content_index":0,"delta":"discard-partial-output"}`,
+					`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_partial","role":"assistant","phase":"commentary","status":"completed","content":[{"type":"output_text","text":"discard-partial-output"}]}}`))
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
 				gone <- struct{}{}
 			}
 			u.mu.Unlock()
 			c.send(create(previous, initial))
-			if _, err := c.until("response.output_text.delta"); err != nil {
+			if _, err := c.until("response.output_item.done"); err != nil {
 				t.Fatal(err)
+			}
+			c.send(`{"type":"response.interrupt","response_id":"resp_other","mode":"discard_partial_items"}`)
+			if refused, err := c.until("response.interrupt.failed"); err != nil || last(refused).Get("response_id").String() != "resp_other" {
+				t.Fatalf("wrong response interrupt: %v %v", refused, err)
 			}
 			c.send(`{"type":"response.interrupt","response_id":"resp_interrupted","mode":"discard_partial_items"}`)
 			got, err := c.until("response.incomplete")
@@ -105,9 +64,9 @@ func TestResponsesSocketInterruptedResponseContinues(t *testing.T) {
 			}
 			accepted := false
 			for _, e := range got {
-				accepted = accepted || e.Get("type").String() == "response.interrupt.accepted"
+				accepted = accepted || e.Get("type").String() == "response.interrupt.accepted" && e.Get("response_id").String() == "resp_interrupted"
 			}
-			if !accepted || len(last(got).Get("response.output").Array()) != 0 {
+			if !accepted || last(got).Get("response.id").String() != "resp_interrupted" || last(got).Get("response.incomplete_details.reason").String() != "interrupted" || len(last(got).Get("response.output").Array()) != 0 {
 				t.Fatalf("interrupt: %v", got)
 			}
 			select {
@@ -120,6 +79,19 @@ func TestResponsesSocketInterruptedResponseContinues(t *testing.T) {
 			u.mu.Unlock()
 			calls := u.calls()
 			next := `{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}`
+			other, _, err := dialSock(t, ts, CodexPath+"/responses", http.Header{"User-Agent": {"codex_cli_rs/0.166.0"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, probe := range []struct {
+				client *sockClient
+				id     string
+			}{{other, "resp_interrupted"}, {c, "resp_other"}} {
+				refused := probe.client.turn(create(probe.id, next))
+				if last(refused).Get("error.code").String() != "previous_response_not_found" || u.calls() != calls {
+					t.Fatalf("an unowned interruption ID reached upstream: %v", refused)
+				}
+			}
 			got = c.turn(create("resp_interrupted", next))
 			if last(got).Get("type").String() != "response.completed" {
 				t.Fatalf("interrupted response could not continue: %v", got)

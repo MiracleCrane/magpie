@@ -456,7 +456,7 @@ func withClientMetadata(body []byte, meta map[string]string) ([]byte, bool) {
 	}
 	end := bytes.LastIndexByte(body, '}')
 	out := make([]byte, 0, len(body)+len(raw)+20)
-	out = append(out, bytes.TrimRight(body[:end], " \t\n")...)
+	out = append(out, bytes.TrimRight(body[:end], " \t\r\n")...)
 	if out[len(out)-1] != '{' {
 		out = append(out, ',')
 	}
@@ -503,10 +503,12 @@ func (t codexSocket) socket(req *http.Request, msg []byte, key string, shape *co
 	stop := context.AfterFunc(req.Context(), cancel)
 	timer := time.AfterFunc(codexSocketDial, cancel)
 	u := *req.URL
+	k := &codexKept{key: key, host: u.Host, copilot: copilot, relay: relay, wire: &codexWire{}}
 	c, hs, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
-		HTTPClient:      &http.Client{Transport: t.next, CheckRedirect: provider.KeepsCredentials},
+		HTTPClient:      &http.Client{Transport: codexWireTrip{t.next, k.wire}, CheckRedirect: provider.KeepsCredentials},
 		HTTPHeader:      codexSocketHeaders(req, copilot),
 		CompressionMode: websocket.CompressionNoContextTakeover,
+		OnPongReceived:  func(context.Context, []byte) { k.hear() },
 	})
 	stopped := timer.Stop()
 	going := stop()
@@ -558,7 +560,8 @@ func (t codexSocket) socket(req *http.Request, msg []byte, key string, shape *co
 		}
 		header[k] = vs
 	}
-	k := &codexKept{c: c, cancel: cancel, key: key, host: u.Host, header: header, opened: time.Now(), copilot: copilot, relay: relay}
+	k.c, k.cancel, k.header, k.opened = c, cancel, header, time.Now()
+	k.start(ctx)
 	return t.turn(req, k, msg, shape, false, "")
 }
 
@@ -579,13 +582,15 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 		return err
 	}
 	trace := socketTrace(req, reused)
-	body := &codexSocketBody{c: k.c, ctx: req.Context(), k: k, shape: shape, traceID: codexSocketTraceID.Add(1)}
+	body := &codexSocketBody{ctx: req.Context(), k: k, shape: shape, traceID: codexSocketTraceID.Add(1)}
+	k.writing.Store(true)
 	var writeErr error
 	if len(msg) >= coldTurnMinBytes && !k.copilot && provider.CodexTurnURL(req.URL) {
 		writeErr = body.upload(msg)
 	} else {
 		writeErr = k.c.Write(req.Context(), websocket.MessageText, msg)
 	}
+	k.writing.Store(false)
 	if writeErr != nil {
 		k.close()
 		if !reused && !k.copilot && !k.relay && len(body.early) == 1 && body.early[0].err != nil &&
@@ -593,6 +598,11 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 			return nil, errColdInternalClose
 		}
 		return nil, ended(writeErr)
+	}
+	if reused {
+		// it waited since its last turn: a dead one is found now, while
+		// the turn can still go on a new one
+		k.probed()
 	}
 	wroteSocket(req.Context(), len(msg))
 	if trace != nil && trace.WroteRequest != nil {
@@ -818,7 +828,7 @@ func codexLimitHeaders(h http.Header, frame []byte) {
 
 // sseEvent is a frame as the HTTP route sends it.
 func sseEvent(kind string, frame []byte) []byte {
-	if bytes.ContainsAny(frame, "\n") {
+	if bytes.ContainsAny(frame, "\r\n") {
 		var b bytes.Buffer
 		if json.Compact(&b, frame) == nil {
 			frame = b.Bytes()
@@ -841,7 +851,6 @@ var codexSocketTraceID atomic.Uint64
 type codexSocketBody struct {
 	early   []codexUploadFrameRead
 	reading <-chan codexUploadFrameRead
-	c       *websocket.Conn
 	ctx     context.Context
 	k       *codexKept
 	shape   *codexTurnShape // nil: the socket isn't kept after the turn
