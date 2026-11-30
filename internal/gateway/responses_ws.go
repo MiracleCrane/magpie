@@ -522,7 +522,7 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 		req.Header.Set("X-Codex-Turn-State", rs.turnState)
 	}
 	out := &socketTurnWriter{rs: rs, ctx: ctx, run: t, h: http.Header{},
-		codex: fromCodex(req.Header) || agentOf(req) == "codex"}
+		codex: fromCodex(req.Header) || agentOf(req) == "codex", modelMetadata: req.URL.Path == CodexPath+"/responses"}
 	rs.o.via.ServeHTTP(out, req)
 	out.finish()
 	if ctx.Err() != nil {
@@ -625,6 +625,11 @@ func escapedSize(raw []byte) int {
 	return len(raw) + 5*(bytes.Count(raw, []byte("<"))+bytes.Count(raw, []byte(">"))+bytes.Count(raw, []byte("&")))
 }
 
+// socketPostBody owns the serialized turn. GetBody reads the same immutable bytes with an independent cursor.
+type socketPostBody struct{ *bytes.Buffer }
+
+func (socketPostBody) Close() error { return nil }
+
 // request is the POST a turn stands for: the upgrade's own request, its
 // URL, Host, address and headers, with the turn as its body.
 func (rs *responsesSocket) request(ctx context.Context, body []byte) *http.Request {
@@ -668,7 +673,13 @@ func (rs *responsesSocket) request(ctx context.Context, body []byte) *http.Reque
 	if strings.EqualFold(gjson.GetBytes(body, `client_metadata.ws_request_header_x_openai_internal_codex_responses_lite`).String(), "true") {
 		req.Header.Set("X-OpenAI-Internal-Codex-Responses-Lite", "true")
 	}
-	req.Body = io.NopCloser(bytes.NewReader(body))
+	// A small turn may be retained for the prompt card. Give that cache
+	// its own HTTP body so it cannot pin the socket's backing array.
+	if len(body) > promptBodyMax {
+		req.Body = socketPostBody{bytes.NewBuffer(body[:len(body):len(body)])}
+	} else {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	req.ContentLength = int64(len(body))
 	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
@@ -685,6 +696,9 @@ type socketTurnWriter struct {
 	run   *socketTurnRun
 	h     http.Header
 	codex bool // the client is Codex's own: the backend's events are for it
+	// modelMetadata says the turn is on the Codex backend's path, where a
+	// client embedding Codex is given the model list's tag too (#7129).
+	modelMetadata bool
 
 	status int
 	stream bool
@@ -761,14 +775,16 @@ func (w *socketTurnWriter) headerFrames() [][]byte {
 	// Codex's own events, which a typed client on the socket reads as
 	// unknown variants and gives up on (as on the HTTP route, the same
 	// guard in passthrough)
-	if !w.codex {
+	if !w.codex && !w.modelMetadata {
 		return nil
 	}
 	var out [][]byte
 	meta := map[string]string{}
-	for _, k := range []string{"x-codex-turn-state", "openai-model", "x-reasoning-included"} {
-		if v := w.h.Get(k); v != "" {
-			meta[k] = v
+	if w.codex {
+		for _, k := range []string{"x-codex-turn-state", "openai-model", "x-reasoning-included"} {
+			if v := w.h.Get(k); v != "" {
+				meta[k] = v
+			}
 		}
 	}
 	if len(meta) > 0 {
@@ -779,8 +795,10 @@ func (w *socketTurnWriter) headerFrames() [][]byte {
 		b, _ := json.Marshal(map[string]any{"type": "codex.response.metadata", "headers": map[string]string{"x-models-etag": v}})
 		out = append(out, b)
 	}
-	if f := codexLimitsFrame(w.h); f != nil {
-		out = append(out, f)
+	if w.codex {
+		if f := codexLimitsFrame(w.h); f != nil {
+			out = append(out, f)
+		}
 	}
 	return out
 }

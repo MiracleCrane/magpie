@@ -1,5 +1,20 @@
 # Dropdown browser regression
 
+`plugin-page-disclosure.test.cjs` checks a page's same-line disclosure of
+hooks and local services alongside API reads, before enabling and after
+the real switch request, in all five languages at 980px and 420px on
+Chromium and WebKit. It covers hooks, service, both and pure pages, with
+and without reads, in the sidebar and replacing a built-in page. All APIs
+are fixtures; no plugin host or local service runs.
+
+`routing-shared-groups.test.cjs` renders actual Handler trace fixtures for
+#7221's four groups, whose Review group shares all its models with earlier
+siblings, and a nested rule through Outer → Review → Inner. It checks all
+four headings, exactly nine model rows, the chosen shared members' folds,
+and nested ancestors at 1100px and 420px in all five languages on Chromium
+and WebKit. The APIs are isolated; `ARTIFACT_DIR` retains Chinese screenshots
+from both engines and widths.
+
 `agent-details-ready.test.cjs` holds the first settings read and the lazy
 Long conversations module on the main window's Agents → Details path. It
 checks a complete first and warm opening without a final height jump in all
@@ -168,6 +183,20 @@ node --test --test-concurrency=1 internal/gui/tests/gateway-caller-keys.test.cjs
 
 ## Other Browser Regressions
 
+`artifact-install.test.cjs` checks navigation preload with the real
+artifact service worker and a loopback server that records request headers.
+In Chromium a viewer reload and a live iframe refresh each use their preload
+once (#8060), a failed frame stays a failed navigation, and only the app's
+window gets the offline page. A run of the worker with no navigation preload
+checks that it leaves every navigation to the browser.
+
+`site-import-gmicloud.test.cjs` selects GMI Cloud in the site's English,
+Chinese and Japanese link builders, then clicks through to the real import
+preview in Chromium and WebKit at wide and narrow widths. It checks the
+preset, key and models handed to magpie, its name and loaded icon, and that
+the key is not displayed. Only the landing page's automatic external-app
+handoff is suppressed; every resource comes from local site files.
+
 `artifacts-page.test.cjs` checks Work › Artifacts (docs/subsystems/artifacts.md):
 its button after Library's and gone with the Library off, a row per
 artifact newest first naming the agent and, with more than one, its
@@ -328,6 +357,17 @@ under its last pill's menu, and a request's time must match `intlLang()`'s
 tag and not the browser's. Chromium and WebKit, at 1100px and 390px.
 `TestDatesFollowGUILanguage` (Go, run in CI) fails on any formatting call in
 the assets given no locale, `[]` or `undefined`.
+
+`codex-scope.test.cjs` checks Codex's "applies to" on the window's opened,
+connected Codex row (wendy94ji1 on X): the row, its picker and the status
+line say All of Codex and codex -p magpie only in the page's language, the
+pick posts the scope and the status line says to start `codex -p magpie`,
+and a refusal is said in the page's language. Chromium and WebKit, in
+English, Chinese, Traditional Chinese, Japanese and German; the API is faked.
+
+```sh
+node --test internal/gui/tests/codex-scope.test.cjs
+```
 
 `agent-disconnect-preview.test.cjs` checks the disconnect confirmation's
 file previews fill the body instead of the editor's label column. omp and
@@ -559,6 +599,14 @@ with no kind explain the moved or kept model and the configured effort,
 including an effort-only pick with no model replacement. Chromium and WebKit, English,
 Chinese, Traditional Chinese, Japanese and German; all APIs are faked.
 Run with `node --test internal/gui/tests/desktop-subagent-model.test.cjs`.
+
+`agy-subagent-model.test.cjs` checks Antigravity CLI's subagent model as the
+opened row's Subagents line (Pi's and Kimi Code's line, model alone, never a
+square): unset it says agy's own Gemini models run only where magpie serves
+them, a pick posts `subagent` with the model's id and Default posts "", no
+line when agy is off magpie, and the Routing page's moved and kept stories.
+No click scrolls and nothing has a coloured left border, in every language,
+Chromium and WebKit, at 1100px and 420px.
 
 `claude-subagent-tag.test.cjs` checks the Routing page's tag on a Claude Code
 subagent's turn, Desktop's and a terminal's, which has no kind but a
@@ -1269,6 +1317,13 @@ to a card in the middle, then lets the reads and the curves' history in
 opened again with the heights known, no card in sight may move. All five
 languages, 1100px and 420px, Chromium and WebKit; the API is faked.
 `MAGPIE_ASSETS` selects older assets for the failing comparison.
+
+`usage-quota-head-fit.test.cjs` checks Usage's Allowances head at 900px and
+420px on desktop, in all five languages and both engines, with a single
+DeepSeek balance card and with Used/Left present (#8175). The Cards/Table
+switch, Mask and the other controls stay in the window and take clicks, and
+the page, view and head do not scroll sideways. `MAGPIE_ASSETS` selects older
+assets for the failing comparison.
 
 `usage-sessions-agents-fit.test.cjs` checks Usage › Sessions with 15 agents
 (#929): the agent filter is a menu button like the model and folder ones, no
@@ -2311,6 +2366,13 @@ from `make test` (which is Go only) and from the UI preview workflow (which
 only records screenshots).
 The Test workflow does not run this suite.
 
+`quota-refresh-plan-balance.test.cjs` refreshes an Ollama Cloud key whose
+plan and credits are two cards of one account (one key, and two named keys),
+alone and with an older whole-page read landing under it, and checks that the
+page keeps one card a key, each card replaced by its own reading, in English
+and Chinese on Chromium and WebKit. `MAGPIE_QUOTA_ASSETS` points it at an
+older asset directory to see it fail. The API is faked.
+
 `quota-refresh-order.test.cjs`, `usage-stale-answer.test.cjs` and
 `providers-fetching-retry.test.cjs` use Node's VM and need no browser. Set
 `MAGPIE_APP_JS` to another revision's `app.js` to run their behavior checks
@@ -3000,4 +3062,19 @@ accounts are covered. Every language, Chromium and WebKit.
 
 ```sh
 node --test internal/gui/tests/panel-balance-user.test.cjs
+```
+
+`routing-balances.test.cjs` covers #7466: live Routing accounts and keys
+show the already-read API balance beside their success and failure tallies,
+match the exact provider and unique key name, and keep zero, stale amounts,
+reading times, expired-window warnings and part/read errors visible.
+Names containing punctuation are literal, case-distinct names stay distinct,
+duplicates never pick an arbitrary card, and a provider's sole unnamed card
+can serve its key row. Remote/plan/empty cards are not balances for that row.
+Manual refresh reuses the allowance query and historical dates show none of
+today's balances. Chromium and WebKit, five languages, plus 420px identity
+boundaries, with every API served by the local fixture.
+
+```sh
+node --test internal/gui/tests/routing-balances.test.cjs
 ```
