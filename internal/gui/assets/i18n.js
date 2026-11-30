@@ -2641,6 +2641,8 @@ const I18N = {
     "Finish signing in to {name} in your browser": "请在浏览器中完成 {name} 登录",
     "{name} accounts can be suspended": "{name} 账号可能被封禁",
     "Google may suspend an Antigravity account it sees used from another agent. Use one you can afford to lose.": "Google 可能封禁经其他 Agent 使用的 Antigravity 账号。请用丢了也不心疼的账号。",
+    "AGY quota card": "AGY 额度卡",
+    "Enable AGY quota polling at the original cadence. Google may restrict third-party use.": "按旧版频率查询 AGY 额度。Google 可能限制第三方使用。",
     "magpie doesn't read Antigravity's usage": "magpie 不读取 Antigravity 的额度",
     "Reading it runs agy's /usage for the account, about a dozen calls to Google each time, and developers report that can get the account suspended. Run /usage in agy to see it.": "读取要为该账号运行 agy 的 /usage，每次向 Google 发出约十几个请求，有开发者反馈这可能导致账号被封。在 agy 里运行 /usage 即可查看。",
     "Sign in anyway": "仍然登录",

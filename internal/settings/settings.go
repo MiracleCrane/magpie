@@ -1076,6 +1076,8 @@ type Settings struct {
 	// what OpenAI does with its own models, 272K though they can take
 	// more, and Anthropic with its, 200K unless a [1m] one is picked.
 	FullContext bool `json:"fullContext,omitempty"`
+	// AgyQuotaCards opts into agy-cli's original allowance reads; default off.
+	AgyQuotaCards bool `json:"agyQuotaCards,omitempty"`
 	// DesktopLongest has Claude Desktop list a model of 1M tokens or more
 	// once, as its 1M entry (its id with Claude Code's "[1m]"), instead of
 	// twice (#1272): Desktop adds a "1M context window" entry beside any

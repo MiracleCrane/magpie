@@ -16477,7 +16477,8 @@ function renderQuotas(lazy) {
   // the allowances' heading: used or left, shown with a card that has one;
   // the cards a provider's spend (spendCards, page.js) too
   const cards = withSpendCards(quotas);
-  $("#quotaHead").hidden = !!cards && !cards.length;
+  const agySwitch = window.agyQuotaSwitch?.();
+  $("#quotaHead").hidden = !!cards && !cards.length && !agySwitch;
   const pick = $("#quotaMode");
   pick.hidden = !quotas?.some((q) => !q.error && q.windows?.length);
   if (!pick.hidden) {

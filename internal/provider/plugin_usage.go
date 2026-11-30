@@ -16,6 +16,7 @@ import (
 
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // movedCards are the names and icons the built-ins' usage cards have,
@@ -73,7 +74,7 @@ func pluginCard(pp plugin.Provider) (string, string) {
 // pluginUsageLogins are the accounts of pp whose allowance can be asked:
 // none of an Antigravity provider's (usageWithheld).
 func pluginUsageLogins(pp plugin.Provider) []Login {
-	if usageWithheld[pp.ID] {
+	if UsageWithheld(pp.ID) {
 		return nil
 	}
 	return pluginAskableLogins(pp)
@@ -101,7 +102,20 @@ var usageWithheld = map[string]bool{agyCLIID: true, "agy-tui": true, "antigravit
 
 // UsageWithheld says magpie asks plugin provider id for no account's
 // usage (usageWithheld), so the editor says so in place of a reading.
-func UsageWithheld(id string) bool { return usageWithheld[id] }
+func UsageWithheld(id string) bool {
+	if id == agyCLIID && settings.Shared().AgyQuotaCards {
+		return false
+	}
+	return usageWithheld[id]
+}
+
+// InvalidateAgyQuotaCards lets the next normal display read see a changed opt-in.
+func InvalidateAgyQuotaCards() {
+	c := &subscriptionUsageCache
+	c.Lock()
+	c.at = time.Time{}
+	c.Unlock()
+}
 
 // agySwitchReadKey marks a context as Switch automatically's own reading
 // of agy-cli's accounts (nextAgyLogin): the one read usageWithheld lets by.
@@ -134,7 +148,7 @@ func pluginLoginQuota(ctx context.Context, l Login) SubscriptionQuota {
 		q.Error = "no such plugin provider"
 		return q
 	}
-	if usageWithheld[pp.ID] && !isAgySwitchReading(ctx) {
+	if UsageWithheld(pp.ID) && !isAgySwitchReading(ctx) {
 		q.Error = errUsageWithheld
 		return q
 	}

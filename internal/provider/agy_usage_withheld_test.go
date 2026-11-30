@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/plugin"
+	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/testenv"
 )
 
@@ -85,5 +86,24 @@ func TestAgyUsageNotAsked(t *testing.T) {
 	// and it is its own: the account row still reads nothing
 	if u := LoginUsage(ctx, agyCLIID); len(u) != 0 || asked.Load() != 1 {
 		t.Fatalf("after the switch's reading: %+v; asked %d", u, asked.Load())
+	}
+	st := settings.Load()
+	st.AgyQuotaCards = true
+	if err := settings.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if UsageWithheld(agyCLIID) || !UsageWithheld("agy-tui") || !UsageWithheld("antigravity") {
+		t.Fatal("the opt-in must only re-enable agy-cli")
+	}
+	forget()
+	if q, ok := LoginUsage(ctx, agyCLIID)[user]; !ok || q.Error != "" || asked.Load() != 2 {
+		t.Fatalf("the opt-in's normal read: %+v; asked %d times", q, asked.Load())
+	}
+	st.AgyQuotaCards = false
+	if err := settings.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if u := LoginUsage(ctx, agyCLIID); len(u) != 0 || asked.Load() != 2 {
+		t.Fatalf("after disabling: %+v; asked %d times", u, asked.Load())
 	}
 }

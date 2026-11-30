@@ -6184,3 +6184,25 @@ function curveHover(box, g, W, H) {
     tip.style.top = r.top - bx.top + "px";
   });
 }
+
+
+// A local fork opt-in. The regular quota cards and scheduler do all
+// reads; the switch does not introduce a second timer or quota source.
+window.agyQuotaSwitch = () => {
+  const row = $("#agyQuotaCardSwitch"), input = $("#agyQuotaCardOn");
+  if (!row) return false;
+  row.hidden = web;
+  row.title = t("Enable AGY quota polling at the original cadence. Google may restrict third-party use.");
+  if (!input.disabled) input.checked = !!state?.settings?.agyQuotaCards;
+  input.onchange = async () => {
+    input.disabled = true;
+    try {
+      const saved = await api("settings/quota-reads", { agyQuotaCards: input.checked });
+      if (state) state.settings = saved;
+      prefs = saved;
+      await loadQuotas();
+    } catch (e) { statusErr(e); }
+    finally { input.disabled = false; input.checked = !!state?.settings?.agyQuotaCards; }
+  };
+  return !row.hidden;
+};

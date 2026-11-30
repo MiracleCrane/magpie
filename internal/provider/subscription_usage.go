@@ -446,7 +446,7 @@ func visibleQuotas(all []SubscriptionQuota) []SubscriptionQuota {
 	var chosen map[string]map[string]bool
 	out := []SubscriptionQuota{}
 	for _, q := range all {
-		if hidden[q.Provider] {
+		if hidden[q.Provider] || q.Provider == agyCLIID && UsageWithheld(q.Provider) {
 			continue
 		}
 		if q.Provider == "gemini" || q.Provider == "antigravity" {

@@ -1901,17 +1901,31 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// the user asks (#1518)
 	mux.HandleFunc("POST /api/settings/quota-reads", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Reads string `json:"reads"`
+			Reads         *string `json:"reads"`
+			AgyQuotaCards *bool   `json:"agyQuotaCards"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
 		s := settings.Load()
-		s.QuotaReads = in.Reads
+		wasAgy := s.AgyQuotaCards
+		if in.AgyQuotaCards != nil {
+			if isWeb(w) {
+				fail(rw, errors.New("AGY allowance reads can only be changed in the desktop app"))
+				return
+			}
+			s.AgyQuotaCards = *in.AgyQuotaCards
+		}
+		if in.Reads != nil {
+			s.QuotaReads = *in.Reads
+		}
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
+		}
+		if s.AgyQuotaCards != wasAgy {
+			provider.InvalidateAgyQuotaCards()
 		}
 		writeJSON(rw, settingsState())
 	})

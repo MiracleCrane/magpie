@@ -209,6 +209,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		WindowMaximised:      true,
 		WindowAt:             []int{-1440, 120},
 		FullContext:          true,
+		AgyQuotaCards:        true,
 		DesktopLongest:       true,
 		DesktopIsolated:      true,
 		GuideHidden:          true,
