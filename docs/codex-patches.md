@@ -41,16 +41,16 @@
 版本从当前提交可达的上游发布标签推导；没有标签时先执行仓库的 `git fetch upstream --tags`。脚本生成 `magpie.exe` 和包含源码 revision、SHA-256、版本的 `build.json`。
 输出必须在工作树外；图标生成器固定为官方使用的 `go-winres@v0.3.3`。
 
-结束工作、正常退出 Codex 和 Magpie（包括托盘）后安装：
+等正在使用网关的任务结束，再正常退出 Magpie（包括托盘）。只更新 Magpie 时，Codex 可以保持打开。
 
 ```powershell
 & ./build/windows/install-codex-patches.ps1 -PackageDirectory C:\path\outside-repo\package -Target C:\path\magpie.exe -ExpectedCurrentSha256 <安装前核实的SHA256>
 ```
 
 安装器检查旧文件和新包摘要、图标资源，检测活动进程并拒绝打断会话，备份
-原 exe，再替换文件。只刷新指向同一目标的开始菜单快捷方式图标；不修改
+原 exe，再替换文件。不修改快捷方式，也不修改
 账户、模型、路由、代理和用量。备份位置写入本机 `installed.json`。
-回退也应先退出应用，检查当前文件和备份摘要，再恢复该备份。
+只有明确涉及 Codex 且需要退出它的变更，才额外传入 `-RequireCodexClosed`。若本机的 Magpie 网关不是默认 3425 端口，请传入实际的 `-GatewayPort`。回退也应先退出 Magpie，检查当前文件和备份摘要，再恢复该备份。
 
 重开后通过 `magpie status --json` 确认真正运行的版本，再检查任务栏图标和
 正常聊天/工具调用。磁盘文件已更新不等于运行中的进程已更新。
