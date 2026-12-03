@@ -38,6 +38,8 @@ const libraryUsage = `magpie library                     what the library gives 
                                      agent's own entry, as with the router off: for one that reads its project from the folder it starts in
   magpie library skill agents <name> <a,b…|none>
   magpie library skill router on|off   give each agent one skill, magpie-skills, that lists the library's: it reads the one a task needs
+  magpie library skill router-name <name>|--default   call that skill <name> in place of magpie-skills (lowercase letters,
+                                     digits and hyphens), in every agent at once; --default for magpie-skills again
   magpie library skill router <name> routed|direct   with the router on, list the skill there (the default) or keep it each agent's own
   magpie library skill off-here <name>   turn it off on this computer only: a sync neither carries that nor turns it back on
   magpie library skill on-here <name>    …and on again here
@@ -235,6 +237,12 @@ func libraryCmd(args []string) error {
 			}
 		case len(rest) == 2 && rest[0] == "router" && (rest[1] == "on" || rest[1] == "off"):
 			res, err = library.SetSkillRouter(rest[1] == "on")
+		case len(rest) == 2 && rest[0] == "router-name" && (rest[1] == "--default" || !strings.HasPrefix(rest[1], "-")):
+			name := rest[1]
+			if name == "--default" {
+				name = ""
+			}
+			res, err = library.SetSkillRouterName(name)
 		case len(rest) == 3 && rest[0] == "router" && (rest[2] == "routed" || rest[2] == "direct") && !strings.HasPrefix(rest[1], "-"):
 			res, err = library.SkillRouterHow(rest[1], rest[2] == "direct")
 		case len(rest) == 2 && (rest[0] == "off-here" || rest[0] == "on-here") && !strings.HasPrefix(rest[1], "-"):
@@ -572,12 +580,13 @@ func libraryStatus() error {
 			}
 		}
 		fmt.Printf("  %s → %s\n", bold.Render("magpie")+muted.Render(" (one server in place of these, at "+v.HubPath+"<agent>)"), on(given))
-		for _, why := range []string{"no-remote", "taken", "own"} {
+		for _, why := range []string{"no-remote", "commands", "taken", "own"} {
 			if len(keep[why]) == 0 {
 				continue
 			}
 			say := map[string]string{
 				"no-remote": "keeps each server's own entry, so its servers stay when it leaves magpie's gateway",
+				"commands":  "runs only servers it starts as a command, so it keeps each server's own entry",
 				"taken":     "a library server is called magpie, so each agent keeps each server's own entry",
 				"own":       "has an MCP server called magpie of its own, so it keeps each server's own entry",
 			}[why]

@@ -95,9 +95,13 @@ type Settings struct {
 	// Wallpaper is when the picture behind the window's pages was saved,
 	// in Unix milliseconds, 0 for none. The picture itself is the file
 	// WallpaperPath, set and removed on its own route.
-	Wallpaper int64  `json:"wallpaper,omitempty"`
-	Lang      string `json:"lang,omitempty"` // system | en | zh
-	Tray      string `json:"tray,omitempty"` // what clicking the tray icon opens: panel | window
+	Wallpaper int64 `json:"wallpaper,omitempty"`
+	// WallpaperShow is how much of that picture shows through the page,
+	// in percent (mirror960896 on X): 0 is magpie's own, else
+	// WallpaperShowMin to WallpaperShowMax. Set on the picture's route.
+	WallpaperShow int    `json:"wallpaperShow,omitempty"`
+	Lang          string `json:"lang,omitempty"` // system | en | zh
+	Tray          string `json:"tray,omitempty"` // what clicking the tray icon opens: panel | window
 	// PanelShortcut is the key combination that opens the tray's quick
 	// panel from any app (ben hanks on Discord), as Wails names it
 	// ("Cmd+Shift+M"); "" is none, the default, so nothing clashes until
@@ -418,6 +422,13 @@ type Settings struct {
 	// GatewayConversations is local, opt-in recording of session traffic.
 	// Only SetGatewayConversations changes it; other saves keep local consent.
 	GatewayConversations bool `json:"gatewayConversations,omitempty"`
+	// GatewayKeepDays is how many days recorded gateway conversations are
+	// kept: 0 for GatewayKeepDaysDefault, -1 for ever (wangdepan on X).
+	// GatewayKeepMB is how much of the disk they may take, in MiB: 0 for
+	// GatewayKeepMBDefault, -1 for no limit. Both are this computer's own
+	// (KeepOwn), as the recording is (GatewayKeep, GatewayKeepBytes).
+	GatewayKeepDays int `json:"gatewayKeepDays,omitempty"`
+	GatewayKeepMB   int `json:"gatewayKeepMB,omitempty"`
 	// SessionReads is which agents' own session files magpie may read
 	// (RustCats on X: a first open listed every agent's history unasked).
 	// Nil is not settled yet (sessions.SettleReads decides it once). Only
@@ -590,7 +601,9 @@ type Settings struct {
 	// (--system-prompt-file), in place of Claude Code's (about 1.1K tokens
 	// a request on Sonnet 5.5), and not in its first message. Still the
 	// real Claude Code, its billing line and identity line kept; off, as by
-	// default, the run is the shape every Claude Code run has.
+	// default, the run is the shape every Claude Code run has. A client
+	// Claude Code's run is lean either way when its instructions are laid
+	// out as Claude Code's own prompt (gateway's sendsClaudeCodePrompt).
 	ClaudeLeanPrompt bool `json:"claudeLeanPrompt,omitempty"`
 	// ClaudeNoExtraUsage keeps magpie from sending a Claude subscription
 	// account a request once a plan window that stops it is used up,
@@ -957,6 +970,15 @@ type Settings struct {
 	// both, kept as the Telegram token is.
 	PushoverToken string `json:"pushoverToken,omitempty"`
 	PushoverUser  string `json:"pushoverUser,omitempty"`
+	// DingTalkWebhook and DingTalkSecret are a DingTalk group's custom
+	// robot: its webhook address (with its access_token) and its signing
+	// secret (加签, SEC…; "" for a robot that checks a keyword or an IP
+	// instead). ServerChanKey is a ServerChan (Server酱) SendKey: Turbo's
+	// SCT…, Server酱³'s sctp<uid>t… or Max's scx-<uid>-… (yingxianyu on
+	// X). Secrets all three, kept as the Telegram token is.
+	DingTalkWebhook string `json:"dingtalkWebhook,omitempty"`
+	DingTalkSecret  string `json:"dingtalkSecret,omitempty"`
+	ServerChanKey   string `json:"serverChanKey,omitempty"`
 	// PlainNames has the model lists magpie gives agents name each model
 	// by its name alone, without its provider's or "routing group" after it
 	// (#335) — but for two in one list that would read the same, which keep
@@ -967,8 +989,12 @@ type Settings struct {
 	// it (#92: "Opus 5.5", not "Opus 5.5 · Claude Code"), the vendor's names
 	// keeping their provider's after them (see provider.Labels).
 	PlainOwnNames bool `json:"plainOwnNames,omitempty"`
+	// IDNames has those lists name each model by its id, "codex/gpt-5.5",
+	// over PlainNames and PlainOwnNames, which it keeps for when it is
+	// turned off (#8645; provider.SuffixID). A name the user gave stays.
+	IDNames bool `json:"idNames,omitempty"`
 	// AgentSuffix is an agent's own Provider in model names, by the id
-	// its lists are kept by (lower-cased): "on", "own" or "off", over
+	// its lists are kept by (lower-cased): "on", "own", "off" or "id", over
 	// PlainNames and PlainOwnNames for that agent alone (KillTry27355 on
 	// X). An agent it doesn't name follows those two (provider.LabelsFor).
 	AgentSuffix map[string]string `json:"agentSuffix,omitempty"`
@@ -1246,6 +1272,16 @@ type Settings struct {
 	// every row is named, all show. Only what is shown, there, in the tray
 	// panel, the menu bar and the TUI's Usage page.
 	UsageWindowsHidden []string `json:"usageWindowsHidden,omitempty"`
+	// UsageBound shows one provider's allowance cards inside another's on
+	// the Usage page's Overview (FrankYa25198244 on X: a relay's own quota
+	// source on the card of the provider it pays for), keyed by the
+	// provider id whose cards are moved to the provider id of the card that
+	// takes them. Only what the Overview shows: routing, key holds, alerts
+	// and the quota history keep each provider apart, the tray panel, menu
+	// bar and TUI draw them apart, and a pair taken out shows the cards on
+	// their own again. A provider bound to itself or to one that is bound
+	// on is shown on its own.
+	UsageBound map[string]string `json:"usageBound,omitempty"`
 	// ClientAgents counts a client magpie doesn't know as one of the agents
 	// it does, on the Usage and Sessions pages (#1958, NorethSea): a bridge
 	// that starts Codex's app-server under a name of its own
@@ -1454,6 +1490,13 @@ type Settings struct {
 	// (weir2009 on X). Absent is OpenRouter's own choice
 	// (provider.SetModelUpstream).
 	ModelUpstreams map[string]string `json:"modelUpstreams,omitempty"`
+	// ModelProxies is the way out the user picked for one model, by
+	// "<provider id>/<model id>": "direct", "global" (the proxy above), a
+	// saved proxy ("@id") or an address, over the provider's own for that
+	// model's requests alone (rigentei on X: a vendor serving some models
+	// only in some regions). Absent is the provider's
+	// (provider.SetModelProxy).
+	ModelProxies map[string]string `json:"modelProxies,omitempty"`
 	// The main window's size as it last settled, width and height, so it
 	// opens at it again after a restart: the size it is restored to, kept as
 	// it was while it is maximised, and a side fitted to a smaller screen
@@ -1638,6 +1681,42 @@ func Arrange[T any](s Settings, items []T, id func(T) string) (shown, hidden []T
 		}
 	}
 	return shown, hidden
+}
+
+// GatewayKeepDaysDefault and GatewayKeepMBDefault are how long and how
+// much recorded gateway conversations are kept while GatewayKeepDays and
+// GatewayKeepMB are 0; the Most are the largest either can be set to.
+const (
+	GatewayKeepDaysDefault = 7
+	GatewayKeepDaysMost    = 36500
+	GatewayKeepMBDefault   = 256
+	GatewayKeepMBMost      = 1 << 20 // 1 TiB
+)
+
+// GatewayKeep is how long recorded gateway conversations are kept, and
+// false when they are kept for ever.
+func (s Settings) GatewayKeep() (time.Duration, bool) {
+	days := s.GatewayKeepDays
+	switch {
+	case days < 0:
+		return 0, false
+	case days == 0:
+		days = GatewayKeepDaysDefault
+	}
+	return time.Duration(min(days, GatewayKeepDaysMost)) * 24 * time.Hour, true
+}
+
+// GatewayKeepBytes is how much of the disk recorded gateway conversations
+// may take, and false when there is no limit.
+func (s Settings) GatewayKeepBytes() (int64, bool) {
+	mb := s.GatewayKeepMB
+	switch {
+	case mb < 0:
+		return 0, false
+	case mb == 0:
+		mb = GatewayKeepMBDefault
+	}
+	return int64(min(mb, GatewayKeepMBMost)) << 20, true
 }
 
 // ImageTimeoutDefault is the minutes an image is given to be drawn when
@@ -1859,6 +1938,16 @@ var DefaultTextSize = func() int {
 // validAccent is an Accent other than magpie's own: a colour as #rrggbb.
 var validAccent = capre.MustCompile(`^#[0-9A-Fa-f]{6}$`, 7)
 
+// WallpaperShow's range and magpie's own, in percent of the picture
+// seen on the page around the cards. At most 32: over a white picture on
+// the dark theme (a black one on the light), text keeps 4.5:1 on the page
+// and secondary text on a card (wallpaper-see.test.cjs measures it).
+const (
+	WallpaperShowMin  = 8
+	WallpaperShowMax  = 32
+	WallpaperShowSelf = 16
+)
+
 // WallpaperPath is the picture behind the window's pages, as it was
 // chosen, in magpie's folder.
 func WallpaperPath() string { return appdir.Join(Dir(), "wallpaper") }
@@ -2072,6 +2161,7 @@ func (s Settings) Compact() int {
 // shows it; Lullaby: sharing turned on at home came on at work).
 func (s *Settings) KeepOwn(cur Settings) {
 	s.GatewayConversations = cur.GatewayConversations
+	s.GatewayKeepDays, s.GatewayKeepMB = cur.GatewayKeepDays, cur.GatewayKeepMB
 	s.SessionReads = cur.SessionReads
 	s.UIFont, s.CodeFont = cur.UIFont, cur.CodeFont
 	s.Window, s.Proxy, s.Port, s.Dock, s.DockWindow, s.Lightweight = cur.Window, cur.Proxy, cur.Port, cur.Dock, cur.DockWindow, cur.Lightweight
@@ -2917,6 +3007,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if s.Accent != "" && !validAccent.MatchString(s.Accent) {
 		return fmt.Errorf("accent must be a colour as #rrggbb, not %q", s.Accent)
 	}
+	if w := s.WallpaperShow; w != 0 && (w < WallpaperShowMin || w > WallpaperShowMax) {
+		return fmt.Errorf("how much the background image shows is %d%% to %d%%, not %d%%", WallpaperShowMin, WallpaperShowMax, w)
+	}
 	if !slices.Contains(Langs, s.Lang) {
 		return fmt.Errorf("language must be one of %v, not %q", Langs, s.Lang)
 	}
@@ -2984,6 +3077,12 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if !slices.Contains(ImageResolutions, s.ImageResolution) {
 		return fmt.Errorf("an image is drawn at 1K, 2K, 4K or the model's own resolution (empty), not %q", s.ImageResolution)
 	}
+	if s.GatewayKeepDays < -1 || s.GatewayKeepDays > GatewayKeepDaysMost {
+		return fmt.Errorf("recorded gateway conversations are kept from 1 to %d days, 0 for %d or -1 for ever, not %d", GatewayKeepDaysMost, GatewayKeepDaysDefault, s.GatewayKeepDays)
+	}
+	if s.GatewayKeepMB < -1 || s.GatewayKeepMB > GatewayKeepMBMost {
+		return fmt.Errorf("recorded gateway conversations take from 1 to %d MiB, 0 for %d or -1 for no limit, not %d", GatewayKeepMBMost, GatewayKeepMBDefault, s.GatewayKeepMB)
+	}
 	if s.ClassifyTimeout < 0 || s.ClassifyTimeout > ClassifyTimeoutMost {
 		return fmt.Errorf("a routing group's classifier is given from 1 to %d seconds, or 0 for %d, not %d", ClassifyTimeoutMost, ClassifyTimeoutDefault, s.ClassifyTimeout)
 	}
@@ -3032,6 +3131,12 @@ func saveOwn(s Settings, recording, reads bool) error {
 		return err
 	}
 	if err := CheckPushover(s.PushoverToken, s.PushoverUser); err != nil {
+		return err
+	}
+	if err := CheckDingTalk(s.DingTalkWebhook, s.DingTalkSecret); err != nil {
+		return err
+	}
+	if err := CheckServerChan(s.ServerChanKey); err != nil {
 		return err
 	}
 	if math.IsNaN(s.BalanceAlert) || math.IsInf(s.BalanceAlert, 0) || s.BalanceAlert < 0 {
@@ -3194,6 +3299,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 	s.UsageCardsHidden = ids(s.UsageCardsHidden)
 	s.UsageWindowsHidden = ids(s.UsageWindowsHidden)
 	s.ClientAgents = clientAgents(s.ClientAgents)
+	s.UsageBound = usageBound(s.UsageBound)
 	s.UsageCleared = usageCleared(s.UsageCleared)
 	s.TrayUsages = ids(s.TrayUsages)
 	s.TrayWindows = trayWindows(s.TrayWindows)
@@ -3363,6 +3469,8 @@ func (s Settings) normal() Settings {
 	s.DiscordWebhook = strings.TrimSpace(s.DiscordWebhook)
 	s.UpdateHook, s.UpdateHookToken = strings.TrimSpace(s.UpdateHook), strings.TrimSpace(s.UpdateHookToken)
 	s.PushoverToken, s.PushoverUser = strings.TrimSpace(s.PushoverToken), strings.TrimSpace(s.PushoverUser)
+	s.DingTalkWebhook, s.DingTalkSecret = strings.TrimSpace(s.DingTalkWebhook), strings.TrimSpace(s.DingTalkSecret)
+	s.ServerChanKey = strings.TrimSpace(s.ServerChanKey)
 	// a reply's model name: memberModel, as a magpie before replyModel
 	// kept it, when replyModel isn't set, and kept beside it for that
 	// magpie
@@ -3466,6 +3574,22 @@ func clientAgents(m map[string]string) map[string]string {
 	for k, v := range m {
 		k, v = strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
 		if k != "" && v != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// usageBound is UsageBound as kept: each id trimmed, a pair with an empty
+// side or bound to itself left out.
+func usageBound(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if k != "" && v != "" && k != v {
 			out[k] = v
 		}
 	}

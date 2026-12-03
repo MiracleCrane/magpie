@@ -51,6 +51,13 @@ func (p Provider) Available() []catalog.Model {
 }
 
 func (p Provider) available() []catalog.Model {
+	// an OpenCode Go key's list with Zen's free models, which OpenCode
+	// shows beside it (opencode_go_zen.go)
+	return p.withZenFree(p.withoutOpenCodeDeprecated(p.listed()))
+}
+
+// listed is available's list before what OpenCode retired leaves it.
+func (p Provider) listed() []catalog.Model {
 	if p.ListsOff() {
 		// the ids added by hand alone (Exposed)
 		return nil
@@ -62,7 +69,7 @@ func (p Provider) available() []catalog.Model {
 	} else {
 		// read only below: every way out of here returns a new list
 		// (Decorate's, or the one without previews) or none of known
-		known = catalogsOf(p.Catalogs())
+		known = knownCatalogModels(p.Catalogs())
 	}
 	if live, _, ok := p.live(); ok && (p.Account == nil || !p.Account.magpieList) {
 		if p.Account != nil && p.Account.unusable != nil {
@@ -176,6 +183,46 @@ func catalogsOf(ids []string) []catalog.Model {
 		}
 	}
 	return known
+}
+
+// tencentPlanCatalogAliases map models.dev's alternate China Token Plan ids
+// to the first vendor ids Tencent documents.
+var tencentPlanCatalogAliases = map[string]string{
+	"glm-5-3":                  "glm-5.3",
+	"glm-5-2":                  "glm-5.2",
+	"minimax-m-3-0":            "minimax-m3",
+	"hy3-202608":               "hy3",
+	"deepseek/deepseek-flash":  "deepseek-v4.1-flash-1017",
+	"deepseek/deepseek-v4-pro": "deepseek-v4-pro",
+}
+
+// knownCatalogModels are catalogsOf with Tencent's China plan aliases also
+// exposed under the documented ids. Catalogs stay in first-match order, so
+// the plan's alias precedes the paid API's spelling of the same model.
+func knownCatalogModels(ids []string) []catalog.Model {
+	if !slices.Contains(ids, "tencent-token-plan") {
+		return catalogsOf(ids)
+	}
+	var out []catalog.Model
+	seen := map[string]bool{}
+	add := func(m catalog.Model) {
+		if !seen[m.ID] {
+			seen[m.ID] = true
+			out = append(out, m)
+		}
+	}
+	for _, id := range ids {
+		for _, m := range catalog.ProviderShared(id) {
+			add(m)
+			if id == "tencent-token-plan" {
+				if documented := tencentPlanCatalogAliases[m.ID]; documented != "" {
+					m.ID = documented
+					add(m)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func (p Provider) firstCatalog() string {
@@ -745,15 +792,20 @@ func fetchNewGo(timeout time.Duration) {
 		run(func() { FetchNew(timeout) })
 		return
 	}
-	due, _ := newDue(All())
-	if len(due) == 0 {
+	ps := All()
+	due, _ := newDue(ps)
+	relist := pluginListDue(ps)
+	if len(due) == 0 && !relist {
 		newFetches.Unlock()
 		fetchingNew.Store(false)
 		return
 	}
 	run(func() {
-		defer newFetches.Unlock()
 		fetchDue(context.Background(), due, timeout)
+		newFetches.Unlock()
+		if relist {
+			waitPluginLists(context.Background(), timeout)
+		}
 	})
 }
 
@@ -781,8 +833,15 @@ func FetchNew(timeout time.Duration) (missing bool) {
 	newRunning.Add(1)
 	defer newRunning.Add(-1)
 	newFetches.Lock()
-	defer newFetches.Unlock()
-	return fetchNewHeld(context.Background(), timeout)
+	missing = fetchNewHeld(context.Background(), timeout)
+	newFetches.Unlock()
+	// the plugins' listing, one every caller shares, is waited for
+	// outside the lock: a page's read after a sign-in isn't held behind
+	// start-up's wait, nor start-up's fetches behind the page's
+	if pluginListDue(All()) && !waitPluginLists(context.Background(), timeout) {
+		missing = true
+	}
+	return missing
 }
 
 // fetchNewHeld is FetchNew with newFetches held.
@@ -798,6 +857,42 @@ func fetchNewHeld(ctx context.Context, timeout time.Duration) (missing bool) {
 		}
 	}
 	return missing
+}
+
+// pluginListDue is whether a plugin's account offers the models listed
+// before the plugins or their sign-ins last changed: a sign-in just made
+// is listed with its vendor's models only once the plugins answer again,
+// and its provider offered the plugin's defaults until then (#8562).
+// plugin-providers.json being there (Listed) says nothing of it.
+func pluginListDue(ps []Provider) bool {
+	if plugin.Answered() {
+		return false
+	}
+	for _, p := range ps {
+		if p.IsPlugin() && !p.Off {
+			return true
+		}
+	}
+	return false
+}
+
+// waitPluginLists waits, up to timeout, for the plugins' listing under
+// way (or the one it begins), the one every caller shares, and says
+// whether the list kept is their answer now.
+func waitPluginLists(ctx context.Context, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	plugin.WaitListed(ctx)
+	return plugin.Answered()
+}
+
+// PluginListsComing is whether a plugin's account offers the models
+// listed before its sign-in or the plugins changed, while the plugins are
+// asked again: a page reads again until they are in (#8562).
+func PluginListsComing() bool {
+	// first: All may ask Cached, which begins the listing when none is
+	// under way
+	return pluginListDue(All()) && plugin.Relisting()
 }
 
 // newFetch is a provider FetchNew asks for its list, and whether for its
@@ -1344,12 +1439,20 @@ func (p Provider) planModels(ms []catalog.Model) []catalog.Model {
 			if v, ok := images[id]; ok {
 				m.ImageInput, m.Images = &v, v
 			}
+			if f, ok := pr.Facts[id]; ok {
+				// the vendor's docs, as its list would say it
+				m.Context, m.Output = f.Context, f.Output
+				if f.Images {
+					v := true
+					m.ImageInput, m.Images = &v, true
+				}
+			}
 			out = append(out, m)
 		}
 		if p.defaultPlanCatalog() != "" {
 			// A plan's own limits precede the all-provider defaults below;
 			// the region's explicit image input still has the last word
-			out = catalog.Decorate(out, catalogsOf(p.Catalogs()))
+			out = catalog.Decorate(out, knownCatalogModels(p.Catalogs()))
 		}
 	}
 	if len(free) == 0 && p.IsCline() {
@@ -2687,6 +2790,13 @@ func (p Provider) listPriceBase(c priceCats, model string) (catalog.Price, bool,
 // priceNames are the ids ListPrice looks model up by in a catalog,
 // appended to dst.
 func (c priceCats) priceNames(dst []string, model string) []string {
+	if slices.Contains(c.raw, "tencent-token-plan") {
+		for alias, documented := range tencentPlanCatalogAliases {
+			if strings.EqualFold(model, documented) {
+				dst = append(dst, alias)
+			}
+		}
+	}
 	names := pricedNamesTo(dst, model)
 	if c.kimi {
 		if id, ok := kimiCodeAPI[strings.ToLower(strings.TrimSpace(model))]; ok {
@@ -3226,11 +3336,19 @@ func BasePriceIn(s settings.Settings, providerID, model string) (catalog.Price, 
 // on X), else the provider's. An empty keyID, or one the provider doesn't
 // rate apart, is BasePriceIn.
 func BaseKeyPriceIn(s settings.Settings, providerID, keyID, model string) (catalog.Price, bool, []RateWindow) {
+	return BaseCallPriceIn(s, providerID, keyID, "", model)
+}
+
+// BaseCallPriceIn is BaseKeyPriceIn for a call that went out on the API
+// endpoint (EndpointCalled), at that API's own price rate when it has one
+// and the key none the user typed (atCallRate, @iXerol on X). An empty
+// endpoint is BaseKeyPriceIn.
+func BaseCallPriceIn(s settings.Settings, providerID, keyID string, endpoint Protocol, model string) (catalog.Price, bool, []RateWindow) {
 	p, known := byIDOrWas(providerID)
 	if !known {
 		p = Provider{ID: providerID}
 	}
-	pr, ok := priceOf(s, p.atKeyRate(keyID), known, model, time.Time{})
+	pr, ok := priceOf(s, p.atCallRate(keyID, endpoint), known, model, time.Time{})
 	return pr, ok, p.RateWindowsForModel(model)
 }
 
@@ -3279,9 +3397,19 @@ func (p Provider) PriceAt(s settings.Settings, model string, at time.Time) (cata
 	if p.FreeModel(model) {
 		return catalog.Price{}, true
 	}
-	// a key that bills at its own rate (KeyPriceRates) is priced at it
-	if p.Account == nil && p.Key != "" {
-		p = p.atKeyRate(keyID(p.Key))
+	// a key that bills at its own rate (KeyPriceRates) is priced at it,
+	// and a model at the rate of the API it is best asked on
+	// (EndpointPriceRates), a call being priced before it is made
+	if p.Account == nil && (p.Key != "" || len(p.EndpointPriceRates) > 0) {
+		var k string
+		if p.Key != "" {
+			k = keyID(p.Key)
+		}
+		var ep Protocol
+		if len(p.EndpointPriceRates) > 0 {
+			ep = p.pricedEndpoint(model)
+		}
+		p = p.atCallRate(k, ep)
 	}
 	return priceOf(s, p, true, model, at)
 }

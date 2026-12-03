@@ -231,6 +231,7 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		// the record names the try that had it last, not the first
 		// planned (noteMaskedUntil)
 		m, noted := noteMaskedUntil(r, "systemone", hits, string(body), tr.ID, cs[0].p.ID, asked)
+		noteRulesAlone(r, hits)
 		if m != nil {
 			s.trace.update(tr, func(t *Route) { t.Masked = m })
 		}
@@ -398,7 +399,7 @@ func (s *Server) askDecider(wait time.Duration, who access.Identity, p provider.
 // X: every Codex turn went to the group's first member, gpt-6-luna
 // itself, with no record of the classifier's calls).
 func decisionsUnserved(p provider.Provider, status int, body []byte) bool {
-	if p.DecideVia() != provider.ViaOpenAI {
+	if p.DecideVia() != provider.ViaOpenAI || provider.HostOf(p.Decide) != "api.openai.com" {
 		return false
 	}
 	switch status {

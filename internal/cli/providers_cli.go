@@ -119,10 +119,11 @@ const providerUsage = `usage:
   magpie provider account-cap <id> <account> --window <name> --amount <n|off>
                                           a fixed amount of a window counted in a unit (e.g. "Daily credits" 300),
                                           by the vendor's count, spending outside magpie included
-  magpie provider pool <id> [--accounts a,b,…] [--cap percent|off] [--stop on|off] [--careful on|off]
+  magpie provider pool <id> [--accounts a,b,… [--for 7d]] [--cap percent|off] [--stop on|off] [--careful on|off]
                                           a subscription's accounts as one pool: which are in use and in what order,
                                           each one's cap, --stop: answer 429 at the caps rather than go on to the
-                                          fallbacks, --careful: read usage again near a cap, holding what can't be read
+                                          fallbacks, --careful: read usage again near a cap, holding what can't be read,
+                                          --for: the accounts left out are used again after that long (7d, 12h)
   magpie provider account-concurrency <id> [account|key [n|off|default]]
                                           how many requests one account or key has out at once, over every model,
                                           routing group and agent: its own, off for none, default for the provider's
@@ -135,6 +136,11 @@ const providerUsage = `usage:
                                           bills its key groups apart (e.g. 0.5): the Usage page counts that key's calls
                                           at it; default has it bill at the provider's rate. factor multiplies a rate
                                           read from the relay (top-up rate) for that key, e.g. 1.5; default for none
+  magpie provider endpoint-rate <id> [chat|responses|anthropic|gemini [rate|default]]
+                                          the price rate one API of a provider bills at against the official price,
+                                          as a router bills each maker's models apart (e.g. gemini 0.5): the Usage
+                                          page counts calls on that API at it; default has it bill at the provider's
+                                          rate. A key's own rate (key-rate) stands over it
   magpie provider key-balance <id> [key [usd|¥cny|off] [--refill monthly[:day]|weekly[:mon…sun]|daily|off] [--expiring amount@yyyy-mm-dd|off]… [--expiring-remove [amount@]yyyy-mm-dd]…]
                                           the balance on an API key whose vendor tells none, typed from its own page
                                           in USD or in yuan (¥100): the Usage page shows it less what magpie prices the
@@ -145,6 +151,11 @@ const providerUsage = `usage:
                                           the access token (and new-api user ID) of the account an API key is of,
                                           where the provider's balance token is another account's: that key's balance
                                           is asked with them. - keeps the saved token; off asks it as the provider says
+  magpie provider key-access-key <id> <key> <access-key-id> <secret|-> | <id> <key> off
+                                          the Volcengine AccessKey ID and Secret of the account an API key is of,
+                                          where the provider's access key is another account's: that key's plan usage
+                                          is read with them, on a card of its own. - keeps the saved Secret; off reads
+                                          it with the provider's
   magpie provider account-weight <id> [account [n|default]]
                                           a subscription account's share of the requests with routing=weight:
                                           one weighing 3 takes three for each one weighing 1 takes (default 1)
@@ -153,6 +164,8 @@ const providerUsage = `usage:
                                           past either a request is turned away with a 429 (0: no bound)
   magpie provider rpm <id> [n|off]        how many requests each account or key sends the vendor in any minute;
                                           one more waits for room, up to 2 minutes, then is turned away with a 429
+  magpie provider sessions <id> [n|off]   how many conversations each account or key serves at once; a new one
+                                          past them goes to the next account, idle 30 minutes frees one
   magpie provider first-token <id> [seconds|off]
                                           how long a streamed reply may take to begin before the next account or key
                                           is asked; the last is waited for (off: the group's, or none)
@@ -737,10 +750,14 @@ func providerCmd(args []string) error {
 		return keyBalanceCmd(rest)
 	case "key-balance-token":
 		return keyBalanceTokenCmd(rest)
+	case "key-access-key":
+		return keyAccessKeyCmd(rest)
 	case "spend-cap", "spend-caps":
 		return spendCapCmd(rest)
 	case "key-rate", "key-rates":
 		return keyRateCmd(rest)
+	case "endpoint-rate", "endpoint-rates":
+		return endpointRateCmd(rest)
 	case "keys":
 		return keysCmd(rest, os.Stdin, os.Stdout)
 	case "account-weight", "account-weights":
@@ -749,6 +766,8 @@ func providerCmd(args []string) error {
 		return queueCmd(rest)
 	case "rpm":
 		return rpmCmd(rest)
+	case "sessions":
+		return sessionLimitCmd(rest)
 	case "first-token":
 		return firstTokenCmd(rest)
 	case "at-once", "accounts-at-once":
@@ -2429,6 +2448,41 @@ func rpmCmd(rest []string) error {
 		fmt.Printf("%s · each account or key: at most %d requests a minute\n", p.Name, n)
 	} else {
 		fmt.Printf("%s · each account or key: no limit on requests a minute\n", p.Name)
+	}
+	return nil
+}
+
+// sessionLimitCmd shows, or sets, how many conversations each of a provider's
+// accounts or keys serves at once (gakiclin1 on X); a new one past them
+// is sent to its next account.
+func sessionLimitCmd(rest []string) error {
+	if len(rest) < 1 || len(rest) > 2 {
+		return fmt.Errorf("magpie provider sessions <id> [n|off]")
+	}
+	p, err := provider.Find(rest[0])
+	if err != nil {
+		return err
+	}
+	if len(rest) > 1 {
+		n := 0
+		switch s := strings.ToLower(strings.TrimSpace(rest[1])); s {
+		case "off", "none", "no", "-":
+		default:
+			if n, err = strconv.Atoi(s); err != nil {
+				return fmt.Errorf("conversations at once is a whole number, or off, not %q", rest[1])
+			}
+		}
+		if err := provider.SetSessions(p.ID, n); err != nil {
+			return err
+		}
+		if p, err = provider.Find(p.ID); err != nil {
+			return err
+		}
+	}
+	if n := p.SessionLimit(); n > 0 {
+		fmt.Printf("%s · each account or key: at most %d conversations at once\n", p.Name, n)
+	} else {
+		fmt.Printf("%s · each account or key: no limit on conversations at once\n", p.Name)
 	}
 	return nil
 }

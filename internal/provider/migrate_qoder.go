@@ -24,7 +24,7 @@ func init() {
 func qoderMover(id string) *mover {
 	return &mover{
 		pkg:    "@magpie-community/opencode-qoder-auth",
-		min:    "0.2.83", // 0.2.83: a content safety refusal that comes after a queue wait keeps content_filter and code 406 in the stream's error frame (plugins #1723, pedh); the reasons for earlier mins are in this line's git history
+		min:    "0.2.86", // 0.2.86: a response_format (json_schema or json_object) is kept, as qodercli does it, through a StructuredOutput tool or the instructions (plugins #1854, Napsta6100k); the reasons for earlier mins are in this line's git history
 		agents: []string{id},
 		out: func() ([]Moving, error) {
 			// nothing else writes the pairs while they are read

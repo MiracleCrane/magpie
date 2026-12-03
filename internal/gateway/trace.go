@@ -57,8 +57,13 @@ type Route struct {
 	// address and its name when known; none for one made on this
 	// computer. The Routing page draws each computer's agent apart. The
 	// trace is told to this computer alone (gatewayTrace).
-	Client        string `json:"client,omitempty"`
-	ClientName    string `json:"clientName,omitempty"`
+	Client     string `json:"client,omitempty"`
+	ClientName string `json:"clientName,omitempty"`
+	// ClientFwd: the client the proxy at Client says it passed on (a
+	// forwarding header's address, forwardedFor), which the Routing page
+	// names the request by, as the proxy's word. Only shown: access and
+	// limits are judged by Client.
+	ClientFwd     string `json:"clientFwd,omitempty"`
 	imageTurn     string
 	imageCaller   string
 	imageProvider string
@@ -190,6 +195,9 @@ type Route struct {
 	Routed  bool   `json:"routed,omitempty"`
 	// Upstream: the provider an aggregator said answered behind it
 	Upstream string `json:"upstream,omitempty"`
+	// Counted: the model the reply's usage says the request was counted
+	// against, as the last try has it (Usage.Counted)
+	Counted string `json:"counted,omitempty"`
 	// Prompt: what the prompt held, part by part, and the window it went
 	// into (prompt.go)
 	Prompt *Prompt `json:"prompt,omitempty"`
@@ -344,8 +352,9 @@ type Weighed struct {
 	Name     string  `json:"name"` // the provider's
 	Icon     string  `json:"icon,omitempty"`
 	Preset   string  `json:"preset,omitempty"`
-	Who      string  `json:"who,omitempty"` // the account, or the key's name or its masked self
-	Kind     string  `json:"kind"`          // "account", "key", or "provider" when it has one
+	Who      string  `json:"who,omitempty"`  // the account, or the key's name or its masked self
+	User     string  `json:"user,omitempty"` // whose a seat Who names by what it is ("Codex's own sign-in"): its Usage card's user
+	Kind     string  `json:"kind"`           // "account", "key", or "provider" when it has one
 	Agent    string  `json:"agent,omitempty"`
 	Plan     string  `json:"plan,omitempty"`
 	Model    string  `json:"model"`
@@ -445,6 +454,10 @@ type Weighed struct {
 	CapAmount float64 `json:"capAmount,omitempty"`
 	CapCount  float64 `json:"capCount,omitempty"`
 	CapUnit   string  `json:"capUnit,omitempty"`
+	// PastCap: at or past the usage cap set on it, and not held there as
+	// the request is one the caps don't hold, Claude Code's auto mode
+	// check (capsPass, maoye_eth on X)
+	PastCap bool `json:"pastCap,omitempty"`
 	// NoCredits: held at 100% (Capped), a Codex account the user set not
 	// to spend its credits once its allowance is used up
 	NoCredits bool `json:"noCredits,omitempty"`
@@ -458,11 +471,16 @@ type Weighed struct {
 	Unread string `json:"unread,omitempty"`
 	// SpendCap: held (Capped, at 100) as the key has spent the spend cap
 	// set on it, in USD: Spent of it over SpendPeriod (day, month or
-	// total, counted from SpendSince)
+	// total, counted from SpendSince). SpendAmount and SpendCur are the
+	// cap as the user typed it and its currency, a cap set in yuan told in
+	// yuan; SpendRate is the yuan a dollar counted at.
 	SpendCap    float64    `json:"spendCap,omitempty"`
 	Spent       float64    `json:"spent,omitempty"`
 	SpendPeriod string     `json:"spendPeriod,omitempty"`
 	SpendSince  *time.Time `json:"spendSince,omitempty"`
+	SpendAmount float64    `json:"spendAmount,omitempty"`
+	SpendCur    string     `json:"spendCur,omitempty"`
+	SpendRate   float64    `json:"spendRate,omitempty"`
 	// Credits: an account that goes on past its allowance on its credits
 	// (spendsCredits: a Codex account let spend them, a plugin's holding a
 	// trial's): all but used up, it still answers, and goes before those
@@ -569,6 +587,9 @@ type Try struct {
 	// Upstream: the provider an aggregator said answered behind it
 	// (OpenRouter's DeepInfra, Novita …)
 	Upstream string `json:"upstream,omitempty"`
+	// Counted: the model its reply's usage says the request was counted
+	// against, when that names one (Usage.Counted)
+	Counted string `json:"counted,omitempty"`
 	// Pin: the upstream the try asked the Cline API to serve it from
 	// (provider.ClinePassAsked), "" when it asked for none
 	Pin string `json:"pin,omitempty"`
@@ -579,8 +600,18 @@ type Try struct {
 	TierServed string `json:"tierServed,omitempty"`
 	Fail       string `json:"fail,omitempty"` // why it failed, as rest tells it
 	Error      string `json:"error,omitempty"`
-	Rest       *Rest  `json:"rest,omitempty"`  // how long it now sits out; none when it was the last to try
-	Again      int64  `json:"again,omitempty"` // ms waited before it was tried again, the last one left
+	// Reviewed: what the group's reviewer made of the answer
+	// (provider.Group.Review): "approved", "redo" (sent back, Error says
+	// why) or "unreviewed" (the reviewer couldn't be asked, and it went
+	// as it was); "" when it wasn't read
+	Reviewed string `json:"reviewed,omitempty"`
+	Rest     *Rest  `json:"rest,omitempty"`  // how long it now sits out; none when it was the last to try
+	Again    int64  `json:"again,omitempty"` // ms waited before it was tried again, the last one left
+	// Passed: it failed with others left, and its provider passes errors
+	// to the agent as they come (provider.Provider.PassErrors): nobody
+	// else was asked and nobody rests for that setting, whatever the
+	// error was
+	Passed bool `json:"passed,omitempty"`
 	// Kept: Again was waited though others were left, because the
 	// conversation is kept on this one for what its vendor cached of it,
 	// so it is asked once more before it moves (keptAgain, jiabubu)
@@ -659,7 +690,7 @@ type planned struct {
 
 func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from provider.Protocol) Weighed {
 	w := Weighed{ID: c.rest, Provider: p.ID, Name: p.Name, Icon: p.Icon, Preset: p.Preset, Model: c.model, Fixed: c.effort, Fast: c.fast, Ultra: c.fast && c.ultra,
-		Routing: p.Routing, Fallback: fallback, Shared: c.rest != p.ID, Rank: c.rank, NoURL: c.noURL, Reserve: c.reserve, UseFirst: c.p.UseFirst}
+		Routing: p.Routing, Fallback: fallback, Shared: c.rest != p.ID, Rank: c.rank, NoURL: c.noURL, Reserve: c.reserve, UseFirst: c.p.UseFirst, PastCap: c.pastCap}
 	switch {
 	case c.p.Account != nil:
 		w.Kind, w.Who, w.Agent, w.Plan = "account", c.p.Account.User, c.p.Account.Agent, c.p.Account.Plan
@@ -821,7 +852,7 @@ func (t *trace) changed() {
 // told it: one begun without (begin alone) is told to no held key.
 func (t *trace) beginFor(req *http.Request, r Route) *Route {
 	r.CallerKey, r.CallerKeyName = callerKeyOf(req.Context())
-	r.Client, r.ClientName = clientOf(req)
+	r.Client, r.ClientName, r.ClientFwd = clientOf(req)
 	rt := t.begin(r)
 	noteRoute(req.Context(), rt)
 	return rt

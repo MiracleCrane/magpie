@@ -82,6 +82,12 @@ type Provider struct {
 	AccessKeyID     string `json:"accessKeyID,omitempty"`
 	SecretAccessKey string `json:"secretAccessKey,omitempty"`
 	SessionToken    string `json:"sessionToken,omitempty"`
+	// KeyAccessKeys is, by KeyID, the Volcengine access key of the account
+	// a key belongs to, where it isn't AccessKeyID's (keys of several
+	// accounts in one provider): that key's plan is read with it, on a
+	// card of its own (see key_access_key.go). A key not in it is read
+	// with the provider's. Kept, backed up and synced as AccessKeyID is.
+	KeyAccessKeys map[string]KeyAccessKey `json:"keyAccessKeys,omitempty"`
 
 	// KeyName names the key in use, and Keys are the provider's other
 	// accounts: keys saved to switch to (see keys.go).
@@ -262,6 +268,12 @@ type Provider struct {
 	// can't keep to); one more waits for room (see RPMLimit). 0 is no
 	// limit.
 	MaxRPM int `json:"maxRPM,omitempty"`
+	// MaxSessions is how many conversations each of its keys or accounts
+	// serves at once (gakiclin1 on X): one active there (a request in the
+	// last 30 minutes) goes on, and a new one past it goes to another of
+	// its accounts, or the model's fallbacks, refused when none can take
+	// it (see SessionLimit). 0 is no limit.
+	MaxSessions int `json:"maxSessions,omitempty"`
 	// MaxImages is the most images one request to it may carry, by the
 	// user's word: by model id, "*" for all its models (100milionseek's
 	// and Coarena's APIs take 8 a request and refuse the ninth with 400,
@@ -598,6 +610,12 @@ type Provider struct {
 	// that ticks a key's own list for it (key_models_refresh.go) leaves
 	// these as the user set them.
 	AccountModelsAll map[string]bool `json:"accountModelsAll,omitempty"`
+	// AccountModelsSeen is, for each account or key in AccountModels, the
+	// models the provider listed when the user saved that list: what its
+	// picker offered. A model in neither is one the vendor added since,
+	// which the list never left out on purpose (see AccountServes). A list
+	// saved before it was kept has none, and is read by release date.
+	AccountModelsSeen map[string][]string `json:"accountModelsSeen,omitempty"`
 	// AccountCaps is, for a subscription, the share (1–99) of its usage
 	// windows each account the user capped is used to at most, by its name
 	// in lower case: past it, routing takes the account for used up until
@@ -626,6 +644,12 @@ type Provider struct {
 	// goes by the last reading, read again each minute. See
 	// gateway.carefulDoubt.
 	CapCareful bool `json:"capCareful,omitempty"`
+	// CapsPassed: the request being routed isn't held by the usage caps
+	// the user set on accounts and keys (CapsOf is none), as Claude Code's
+	// auto mode check isn't (gateway.capsPass): set by the gateway on the
+	// copy it routes, and on the accounts and keys taken from it, never
+	// saved. Credits and extra usage set not to be spent still hold.
+	CapsPassed bool `json:"-"`
 	// AccountNames is, for a subscription, the name the user gave each
 	// account they named (#1515: a team's seats told apart by who holds
 	// them, not by a masked email), by the account's name in lower case.
@@ -633,9 +657,10 @@ type Provider struct {
 	// (see account_names.go).
 	AccountNames map[string]string `json:"accountNames,omitempty"`
 	// KeySpendCaps is, for a provider of API keys, how much each key the
-	// user capped may spend, in USD as the Usage page prices its calls,
-	// a day, a month or in all, by its KeyID: past it, routing takes the
-	// key for used up until the period renews (see key_spend.go).
+	// user capped may spend, in USD as the Usage page prices its calls (or
+	// typed in yuan, its USD worked out at the rate then), a day, a month
+	// or in all, by its KeyID: past it, routing takes the key for used up
+	// until the period renews (see key_spend.go).
 	KeySpendCaps map[string]SpendCap `json:"keySpendCaps,omitempty"`
 	// KeyOwnBalances is, for a provider of API keys whose vendor tells no
 	// balance, what the user typed is left on each key, by its KeyID: the
@@ -663,6 +688,13 @@ type Provider struct {
 	// group rate). A key not in it has 1; a rate in KeyPriceRates is
 	// never multiplied (see key_rate.go).
 	KeyRateFactors map[string]float64 `json:"keyRateFactors,omitempty"`
+	// EndpointPriceRates is, for a provider of API keys with two or more
+	// APIs, the price rate calls on each API bill at, by the API (chat,
+	// responses, anthropic, gemini; @iXerol on X: one router's key, its
+	// OpenAI models on one rate and Google's on another). A key's own
+	// rate in KeyPriceRates stands over it; an API not in it bills at the
+	// key's read rate or PriceRate (see endpoint_rate.go).
+	EndpointPriceRates map[string]float64 `json:"endpointPriceRates,omitempty"`
 	// AgentAccounts is the account or key, by its id (AccountIDs), each
 	// agent set to one uses alone, by the agent's id (nb5p on Discord: one
 	// relay key for Claude Code, another for Codex); an agent not in it
@@ -682,6 +714,11 @@ type Provider struct {
 	// no body, for an endpoint that answers only a POST (#2368). Any other
 	// is refused when the balance is read (balanceMethodOf).
 	BalanceMethod string `json:"balanceMethod,omitempty"`
+	// QuotaGroups are the allowances the user named, each read from the
+	// Balance URL's reply or a URL of its own and shown on the provider's
+	// card as a window of its own (quota_groups.go): a month's total and
+	// the overseas models' share of it, apart.
+	QuotaGroups []QuotaGroup `json:"quotaGroups,omitempty"`
 	// NoBalanceProbe turns off the look for a balance query on a relay
 	// added with no Balance URL (balance_probe.go).
 	NoBalanceProbe bool `json:"noBalanceProbe,omitempty"`
@@ -1128,7 +1165,10 @@ func (p Provider) clone() Provider {
 	p.KeyOwnBalances = maps.Clone(p.KeyOwnBalances)
 	p.KeyPriceRates = maps.Clone(p.KeyPriceRates)
 	p.KeyRateFactors = maps.Clone(p.KeyRateFactors)
+	p.EndpointPriceRates = maps.Clone(p.EndpointPriceRates)
 	p.KeyBalanceAuth = maps.Clone(p.KeyBalanceAuth)
+	p.KeyAccessKeys = maps.Clone(p.KeyAccessKeys)
+	p.QuotaGroups = cloneQuotaGroups(p.QuotaGroups)
 	p.AgentAccounts = maps.Clone(p.AgentAccounts)
 	if p.AccountWindowCaps != nil {
 		m := make(map[string]map[string]int, len(p.AccountWindowCaps))
@@ -1155,6 +1195,13 @@ func (p Provider) clone() Provider {
 			m[k] = slices.Clone(v)
 		}
 		p.AccountModels = m
+	}
+	if p.AccountModelsSeen != nil {
+		m := make(map[string][]string, len(p.AccountModelsSeen))
+		for k, v := range p.AccountModelsSeen {
+			m[k] = slices.Clone(v)
+		}
+		p.AccountModelsSeen = m
 	}
 	p.RateWindows = slices.Clone(p.RateWindows)
 	p.Addresses = slices.Clone(p.Addresses)
@@ -1201,6 +1248,11 @@ func allProviders() []Provider {
 	// the kept list is every build's: a list of this build's own, which
 	// the accounts are added to and ordered
 	out, picks := slices.Clone(own.own), own.picks
+	if own.timed {
+		// a key whose timed stop is over is on again for every reader at
+		// once, before the next write keeps it so (key_off_until.go)
+		wakeKeysDue(out, offClock())
+	}
 	for _, a := range Accounts() {
 		if _, taken := find(out, a.ID); taken || picks[a.ID].Hidden {
 			continue
@@ -1223,6 +1275,9 @@ type ownFile struct {
 	own   []Provider
 	picks map[string]Provider
 	order []string
+	// timed: a key of own is off for a while (keysTimed), so a build
+	// looks for one whose time is up
+	timed bool
 }
 
 // ownStored is ownOf the file, parsed and normalized once until the file
@@ -1237,7 +1292,7 @@ func ownStored() ownFile {
 	if err != nil {
 		f := load()
 		own, picks := ownOf(f)
-		return ownFile{own, picks, f.Order}
+		return ownFile{own, picks, f.Order, keysTimed(own)}
 	}
 	return f
 }
@@ -1248,7 +1303,7 @@ func parseOwn(b []byte) (ownFile, error) {
 		return ownFile{}, err
 	}
 	own, picks := ownOf(f)
-	return ownFile{own, picks, f.Order}, nil
+	return ownFile{own, picks, f.Order, keysTimed(own)}, nil
 }
 
 // ownOf is f's providers of the user's own, and the model picks it keeps
@@ -1297,7 +1352,7 @@ func accountSettings(a, pk Provider) Provider {
 	// Send requests unmasked, the user's for a subscription and a
 	// plugin's provider too (isee1_1 on Discord)
 	a.Unredacted = pk.Unredacted
-	a.Proxy, a.AccountProxies, a.AccountModels, a.AccountModelsAll = pk.Proxy, pk.AccountProxies, pk.AccountModels, pk.AccountModelsAll
+	a.Proxy, a.AccountProxies, a.AccountModels, a.AccountModelsAll, a.AccountModelsSeen = pk.Proxy, pk.AccountProxies, pk.AccountModels, pk.AccountModelsAll, pk.AccountModelsSeen
 	a.AccountCaps, a.AccountWindowCaps, a.AccountWindowAmounts = pk.AccountCaps, pk.AccountWindowCaps, pk.AccountWindowAmounts
 	a.CapStop, a.CapCareful = pk.CapStop, pk.CapCareful
 	a.UseFirst = pk.UseFirst
@@ -1309,6 +1364,7 @@ func accountSettings(a, pk Provider) Provider {
 	a.AccountConcurrency, a.QueueLimit, a.QueueWait = pk.AccountConcurrency, pk.QueueLimit, pk.QueueWait
 	a.AccountWeights = pk.AccountWeights
 	a.MaxRPM = pk.MaxRPM
+	a.MaxSessions = pk.MaxSessions
 	a.MaxImages = pk.MaxImages
 	// how long a request to it alone is kept while it is busy
 	a.Patience = pk.Patience
@@ -1816,6 +1872,9 @@ func AddCopy(p Provider, from string) (string, error) {
 		if p.KeyBalanceAuth == nil {
 			p.KeyBalanceAuth = maps.Clone(src.KeyBalanceAuth)
 		}
+		if p.KeyAccessKeys == nil {
+			p.KeyAccessKeys = maps.Clone(src.KeyAccessKeys)
+		}
 	}
 	// the access key as the copy's editor showed it: the form sends its ID
 	// but never the saved Secret, which went missing from the copy (#1821)
@@ -2184,6 +2243,7 @@ func normalize(p Provider) Provider {
 	p.AccountProxies = normalAccountProxies(p.AccountProxies)
 	p.AccountModels = normalAccountModels(p.AccountModels)
 	p.AccountModelsAll = normalModelsAll(p.AccountModelsAll, p.AccountModels)
+	p.AccountModelsSeen = normalModelsSeen(p.AccountModelsSeen, p.AccountModels)
 	p.AccountCaps = normalAccountCaps(p.AccountCaps)
 	p.AccountWindowCaps = normalWindowCaps(p.AccountWindowCaps)
 	p.AccountWindowAmounts = normalWindowAmounts(p.AccountWindowAmounts)
@@ -2192,8 +2252,11 @@ func normalize(p Provider) Provider {
 	p.KeyOwnBalances = normalKeyOwnBalances(p.KeyOwnBalances)
 	p.KeyPriceRates = normalKeyPriceRates(p.KeyPriceRates)
 	p.KeyRateFactors = normalKeyRateFactors(p.KeyRateFactors)
+	p.EndpointPriceRates = normalEndpointPriceRates(p)
 	p.AgentAccounts = normalAgentAccounts(p.AgentAccounts)
 	p.KeyBalanceAuth = normalKeyBalanceAuth(p.KeyBalanceAuth, p)
+	p.KeyAccessKeys = normalKeyAccessKeys(p.KeyAccessKeys, p)
+	p.QuotaGroups = normalQuotaGroups(p.QuotaGroups)
 	if TopUpRateOK(p.TopUpRate) != "" {
 		p.TopUpRate = 0
 	}
@@ -2278,8 +2341,9 @@ func normalize(p Provider) Provider {
 	// a Zen or Go provider saved before its preset had System One for its
 	// decision models (01huadalang: Zen's Jev was asked as a chat model,
 	// and failed), an OpenRouter one before its decision models were listed
-	// (ARNO)
-	if (p.Preset == "opencode-zen" || p.Preset == "opencode-go" || p.Preset == "openrouter") && p.Decide == "" && p.Chat != "" {
+	// (ARNO), or a Vercel one before its evaluation models were offered at
+	// the OpenAI-compatible Decisions API (#8377)
+	if (p.Preset == "opencode-zen" || p.Preset == "opencode-go" || p.Preset == "openrouter" || p.Preset == "vercel") && p.Decide == "" && p.Chat != "" {
 		if pr := Preset(p.Preset); pr != nil {
 			p.Decide = pr.Decide
 		}
@@ -2324,6 +2388,7 @@ func normalize(p Provider) Provider {
 	p.AccountWeights = normalAccountWeights(p.AccountWeights)
 	p.QueueLimit, p.QueueWait = min(max(p.QueueLimit, 0), MaxQueueLimit), min(max(p.QueueWait, 0), MaxQueueWait)
 	p.MaxRPM = min(max(p.MaxRPM, 0), MaxRPMLimit)
+	p.MaxSessions = min(max(p.MaxSessions, 0), MaxSessionsLimit)
 	p.MaxImages = normalMaxImages(p.MaxImages)
 	p.QuotaRest = min(max(p.QuotaRest, 0), MaxQuotaRest)
 	if p.RestCap != RestCapOff {
@@ -2339,6 +2404,9 @@ func normalize(p Provider) Provider {
 	if p.Responses == "" && strings.HasSuffix(p.Chat, "/openai/v1") && p.IsBedrock() {
 		p.Responses = p.Chat
 	}
+	// and a Mistral provider saved before the preset had its Responses
+	// API, where its chat completions are (mistral_responses.go)
+	p.mistralResponsesFilled()
 	// Azure OpenAI's resource, however its endpoint was pasted, is asked
 	// on its v1 API, chat completions and Responses both (azure.go)
 	p.azureEndpoints()
@@ -2368,7 +2436,8 @@ func normalize(p Provider) Provider {
 		// a region's own key page goes with its endpoints (Qianfan's pay
 		// as you go makes its keys on the IAM page, the plans at the
 		// plan console), and its own docs and catalog (Tencent Cloud's
-		// TokenHub, models.dev's tencent-tokenhub, beside its plan's none)
+		// TokenHub, models.dev's tencent-tokenhub, beside China's
+		// tencent-token-plan)
 		if r := p.regionOf(pr); r != nil {
 			p.KeysURL = cmp.Or(r.KeysURL, p.KeysURL)
 			p.Website = cmp.Or(r.Website, p.Website)
@@ -2521,6 +2590,10 @@ func (p Provider) Base(proto Protocol) string {
 	case Responses:
 		if p.Account != nil {
 			return p.Responses
+		}
+		// Mistral's, for a Studio key alone (mistral_responses.go)
+		if p.mistralResponsesHeld() {
+			return ""
 		}
 		return openAIBase(p.Responses)
 	case Anthropic:

@@ -22,7 +22,7 @@ const HOME = "/Users/mem";
 const library = {
   dir: `${HOME}/.magpie/library`, backups: `${HOME}/.magpie/backups`, home: HOME,
   agents: [{ id: "claude", name: "Claude Code", icon: "", instructions: `${HOME}/.claude/CLAUDE.md` }, { id: "codex", name: "Codex", icon: "", instructions: `${HOME}/.codex/AGENTS.md` }],
-  instructions: { shared: "", sets: [{ id: "default", name: "", active: true, text: "" }], agents: [] },
+  instructions: { shared: "", sets: [{ id: "default", name: "", on: true, text: "" }], agents: [] },
   foundServers: [], projects: [], foundSkills: [], skills: [], servers: [],
 };
 const at = (d) => `2026-11-0${d}T10:00:00Z`;
@@ -298,7 +298,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           // reader's language (af3g453f on X took them for memories in use)
           const note = page.locator(`${view} .lib-memreview`);
           assert.equal(await note.count(), 1);
-          if (lang === "en") assert.equal(await note.textContent(), "Agents don't use these until you keep them.");
+          if (lang === "en") assert.equal(await note.textContent(), "Agents don't use these until you keep them or a second conversation says the same.");
           else assert.doesNotMatch(await note.textContent(), /Agents don't/);
           await guessed.click();
           await page.locator(`${view} .lib-memdetail .lib-acts button`).nth(1).click();

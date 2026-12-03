@@ -359,14 +359,25 @@ const loaders = new Map() // account → options the auth loader returned
 // (setProviderOptions) or a new models.dev catalog; a listing (providers)
 // puts its own in.
 const infos = new Map() // account → {gen, md, info}
-let infoGen = 0
+const infoBuilds = new Map() // account → {gen, md, p}: a build under way, which the requests that come meanwhile share
+let infoGen = 0 // the options' turn: every account's info goes with it
+const signInGens = new Map() // account → its sign-in's turn: that account's info goes with it
+
+// genOf is the turn an info built for the account now is of: another
+// account's sign-in saved again leaves it be (#8734: every account's info
+// went with any one's, and zen-free's models hook, which downloads its
+// 2.6 MB catalog, was asked again for the next request).
+function genOf(key) {
+  return `${infoGen}.${signInGens.get(key) ?? 0}`
+}
 
 // forgetAccount drops what was made of the sign-in at key: its loader's
 // options and its info, which the next request makes again.
 function forgetAccount(key) {
   loaders.delete(key)
   infos.delete(key)
-  infoGen++
+  infoBuilds.delete(key)
+  signInGens.set(key, (signInGens.get(key) ?? 0) + 1)
 }
 const sessions = new Map() // oauth sign-in in progress → its authorize result
 const inflight = new Map() // fetch id → its lifecycle and owned resources
@@ -2322,6 +2333,9 @@ async function info(id, key, strict, limit, quiet, signal) {
       ...(typeof m.decides === "boolean" ? { decides: m.decides } : was?.decides !== undefined ? { decides: was.decides } : {}),
       // and one that searches the web by itself, asked in plain words
       ...(typeof m.searches === "boolean" ? { searches: m.searches } : was?.searches !== undefined ? { searches: was.searches } : {}),
+      // and one its upstream runs a web search tool for, offered on its
+      // Anthropic or Responses API (#1836)
+      ...(typeof m.searchTool === "boolean" ? { searchTool: m.searchTool } : was?.searchTool !== undefined ? { searchTool: was.searchTool } : {}),
       // and its own few words (tagOf), as the models hook's are
       ...(typeof m.tag === "string" ? { tag: m.tag } : was?.tag !== undefined ? { tag: was.tag } : {}),
       // and the other APIs its vendor serves it on, by their AI SDK packages
@@ -2421,19 +2435,30 @@ async function info(id, key, strict, limit, quiet, signal) {
 // shared: the caller must not change it.
 async function infoOf(id, key) {
   const md = mdev()
+  const gen = genOf(key)
   const had = infos.get(key)
-  if (had && had.gen === infoGen && had.md === md) return had.info
-  const gen = infoGen
-  const p = await info(id, key)
-  // a sign-in changed while it was built: the next request builds it again
-  if (gen === infoGen) infos.set(key, { gen, md, info: p })
-  return p
+  if (had && had.gen === gen && had.md === md) return had.info
+  // one build at a time for an account: the requests that find its info
+  // gone wait for the one under way rather than each asking the models
+  // hook (and its vendor) again
+  const under = infoBuilds.get(key)
+  if (under && under.gen === gen && under.md === md) return under.p
+  const build = { gen, md, p: info(id, key) }
+  infoBuilds.set(key, build)
+  try {
+    const p = await build.p
+    // a sign-in changed while it was built: the next request builds it again
+    if (gen === genOf(key)) infos.set(key, { gen, md, info: p })
+    return p
+  } finally {
+    if (infoBuilds.get(key) === build) infoBuilds.delete(key)
+  }
 }
 
-// keepInfo keeps p, info(id, key) just built by a listing, for the
-// account's requests.
+// keepInfo keeps p, info(id, key) just built by a listing begun at the
+// account's turn gen, for the account's requests.
 function keepInfo(key, p, gen) {
-  if (gen === infoGen && !p.failed && !p.late) infos.set(key, { gen, md: mdev(), info: p })
+  if (gen === genOf(key) && !p.failed && !p.late) infos.set(key, { gen, md: mdev(), info: p })
 }
 
 // shown is a plugin's string as magpie shows it: trimmed and at most n
@@ -2744,7 +2769,9 @@ async function providers({ proxies, off } = {}, signal) {
   const row = async ([id, a]) => {
     const keys = accountsOf(stored, id)
     const through = (k) => proxies?.[id]?.[k ?? keys[0] ?? ""] ?? proxies?.[id]?.[""] ?? ""
-    const gen = infoGen
+    // each account's turn as the listing began: an info built from a
+    // sign-in that changed meanwhile isn't kept
+    const gens = new Map([keys[0] ?? id, ...keys.slice(1)].map((k) => [k, genOf(k)]))
     if (quiet.has(id)) {
       const p = await info(id, undefined, false, listWait, true)
       return rowOf(id, a, keys, stored, p, [])
@@ -2754,12 +2781,12 @@ async function providers({ proxies, off } = {}, signal) {
     // listWaits back to back took one provider past refreshDeadline twice
     // over (#4065)
     const [p, own] = await Promise.all([
-      via.run(through(), () => info(id, undefined, false, listWait, false, signal)).then((q) => (keepInfo(keys[0] ?? id, q, gen), q)),
+      via.run(through(), () => info(id, undefined, false, listWait, false, signal)).then((q) => (keepInfo(keys[0] ?? id, q, gens.get(keys[0] ?? id)), q)),
       // each account's own models, as the built-ins read each account's: a
       // plan may serve fewer, or others, than the first account's. One that
       // can't be read is taken to have them all, or the ones it was last
       // told to have, as a built-in account whose fetch failed keeps its own.
-      Promise.all(keys.slice(1).map((k) => via.run(through(k), () => info(id, k, true, listWait, false, signal)).then((q) => (keepInfo(k, q, gen), q)).catch((e) => ({ failed: true, listError: e?.message ?? String(e) })))),
+      Promise.all(keys.slice(1).map((k) => via.run(through(k), () => info(id, k, true, listWait, false, signal)).then((q) => (keepInfo(k, q, gens.get(k)), q)).catch((e) => ({ failed: true, listError: e?.message ?? String(e) })))),
     ])
     return rowOf(id, a, keys, stored, p, own)
   }
@@ -2868,6 +2895,11 @@ function rowOf(id, a, keys, stored, p, own) {
         // a model that searches the web by itself, asked in plain
         // words, which magpie may search with for other models
         searches: m.searches === true,
+        // a model its upstream runs the web search tool a client offers
+        // for, on its Anthropic or Responses API, where the provider's
+        // other models don't (Command Code's, #1836): searches below
+        // the provider, model by model
+        searchTool: m.searchTool === true,
         // its own few words, drawn by its load badge ("" for none)
         tag: tagOf(m.tag),
         // the other APIs its vendor serves it on besides npm's, by their AI
@@ -3527,19 +3559,29 @@ async function load({ provider, account, proxy }) {
 //   }
 // Run in the account's scope, a token it renews is saved to that account.
 // A caller that gave up (signal) is what the hook is handed as its own
-// options, so a vendor read that supports stopping stops (#4678).
-async function usage({ provider, account, proxy }, signal) {
-  return via.run(proxy ?? "", () => usageOf(provider, account, signal))
+// options, so a vendor read that supports stopping stops (#4678). printOnly
+// goes to the hook in the same options: magpie asks so for the one reading
+// of agy's usage the user asked for, which agy-cli then makes with
+// `agy -p /usage` alone (plugins#1824).
+async function usage({ provider, account, proxy, printOnly }, signal) {
+  return via.run(proxy ?? "", () => usageOf(provider, account, signal, printOnly === true))
 }
 
-async function usageOf(provider, account, signal) {
+// usageOptions are the options a usage hook is handed: none when there
+// is nothing to say, as before either was
+function usageOptions(signal, printOnly) {
+  if (signal === undefined && !printOnly) return undefined
+  return printOnly ? { ...(signal === undefined ? {} : { signal }), printOnly: true } : { signal }
+}
+
+async function usageOf(provider, account, signal, printOnly = false) {
   const a = auths().get(provider)?.auth
   if (typeof a?.usage !== "function") throw new Error(`${provider}'s plugin doesn't tell its usage`)
   const key = accountKey(provider, account)
   if (!readAuth()[key]) throw new Error("not signed in")
   await fresh(provider, key)
   const p = await infoOf(provider, key)
-  const u = (await inScope(provider, key, () => a.usage(async () => authCopy(key), JSON.parse(JSON.stringify(p)), signal === undefined ? undefined : { signal }))) ?? {}
+  const u = (await inScope(provider, key, () => a.usage(async () => authCopy(key), JSON.parse(JSON.stringify(p)), usageOptions(signal, printOnly)))) ?? {}
   const when = (v) => {
     if (v === undefined || v === null || v === "") return ""
     const d = new Date(typeof v === "number" && v < 1e11 ? v * 1000 : v)
@@ -3697,12 +3739,18 @@ async function checkinOf(provider, account) {
 // calls are the account's calls made outside magpie (the vendor's own
 // editor or CLI) from since on, for magpie's Usage page, as the plugin's
 // auth.calls gives them (magpie's own hook, which OpenCode ignores):
-//   auth.calls(getAuth, provider, {since, signal}) → {calls: [{
+//   auth.calls(getAuth, provider, {since, own, signal}) → {calls: [{
 //     rid (the vendor's id of the call: magpie counts each once),
 //     t (epoch ms), model, in (input tokens, cache apart), out,
 //     cache_read, cache_write, cost? (USD, as the vendor priced it),
-//     session? (the conversation it was part of)
+//     session? (the conversation it was part of),
+//     own? (true: a call this plugin made for magpie's gateway, which
+//     counted it already)
 //   }]}
+// own is always true from this host: a plugin may then list its own calls
+// too, marked own, so magpie can tell the other computers sharing its
+// usage that the account's listing of them is counted here (plugins#1835).
+// A plugin given no own (an older magpie) leaves them out.
 // A call without an rid or a time is dropped. A hook that throws fails
 // the reading: magpie asks again from the same time.
 // Run in the account's scope, a token it renews is saved to that account.
@@ -3717,7 +3765,7 @@ async function callsOf(provider, account, since, signal) {
   if (!readAuth()[key]) throw new Error("not signed in")
   await fresh(provider, key)
   const p = await infoOf(provider, key)
-  const r = (await inScope(provider, key, () => a.calls(async () => authCopy(key), JSON.parse(JSON.stringify(p)), { since: Number(since) || 0, ...(signal === undefined ? {} : { signal }) }))) ?? {}
+  const r = (await inScope(provider, key, () => a.calls(async () => authCopy(key), JSON.parse(JSON.stringify(p)), { since: Number(since) || 0, own: true, ...(signal === undefined ? {} : { signal }) }))) ?? {}
   const num = (v) => (typeof v === "number" && isFinite(v) ? Math.max(0, v) : 0)
   const text = (v) => (typeof v === "string" ? v : "")
   return {
@@ -3733,6 +3781,7 @@ async function callsOf(provider, account, since, signal) {
         cache_write: Math.round(num(c.cache_write)),
         cost: typeof c.cost === "number" && isFinite(c.cost) && c.cost >= 0 ? c.cost : null,
         session: text(c.session),
+        own: c.own === true,
       })),
   }
 }
@@ -3973,6 +4022,7 @@ const handlers = {
     chosen = p?.options ?? {}
     // a models hook may list by them
     infos.clear()
+    infoBuilds.clear()
     infoGen++
     return null
   },

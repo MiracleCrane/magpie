@@ -170,7 +170,7 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 		r.systemRaw = []json.RawMessage{a.System}
 	}
 	if !facts {
-		r.askedTTL = askedCacheTTL(&a)
+		r.askedTTL, r.bareTTL = askedCacheTTL(&a)
 	}
 	if clientMarks {
 		var err error
@@ -603,8 +603,18 @@ func claudeVersionOf(model string) (major, minor int, ok bool) {
 // asked for unless the request names its own display. A provider that
 // refuses display has it taken out after (withoutRefusedShapes).
 func adaptiveThinking(body []byte) []byte {
+	if !adaptiveOnly(topGet(body, "model").String()) {
+		return body
+	}
+	return asAdaptive(body)
+}
+
+// asAdaptive is body's thinking "enabled" made adaptive as adaptiveThinking
+// makes it, whatever the model's name: for a model its upstream said takes
+// thinking adaptively alone (adaptiveNeededRefusal).
+func asAdaptive(body []byte) []byte {
 	th := topGet(body, "thinking")
-	if th.Get("type").String() != "enabled" || !adaptiveOnly(topGet(body, "model").String()) {
+	if th.Get("type").String() != "enabled" {
 		return body
 	}
 	thinking := map[string]any{"type": "adaptive", "display": "summarized"}
@@ -1588,6 +1598,9 @@ type aUsage struct {
 	// model's call, billed at its rates and in no total above (#6977).
 	// It is read, never told: anthropic() leaves it out.
 	Iterations []aIteration `json:"iterations,omitempty"`
+	// Quota: as cUsage's. It is read, never told: anthropic() leaves it
+	// out.
+	Quota json.RawMessage `json:"quota,omitempty"`
 }
 
 // aIteration is one entry of usage.iterations: "message" for the
@@ -1613,7 +1626,8 @@ type aOutputDetails struct {
 }
 
 func (u aUsage) usage() Usage {
-	out := Usage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens, cacheUnknown: u.CacheUnknown}
+	out := Usage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens, cacheUnknown: u.CacheUnknown,
+		Counted: quotaModel(u.Quota)}
 	if c := u.CacheCreation; c != nil {
 		out.cacheCreationReported = true
 		out.cacheCreationHasCounts = c.Ephemeral5m+c.Ephemeral1h > 0

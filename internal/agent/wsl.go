@@ -572,6 +572,17 @@ var wslKinds = []wslKind{
 			}
 			return nil
 		}},
+	// Feynman, Pi's files in ~/.feynman/agent: the distro's FEYNMAN_HOME
+	// that moves it isn't read
+	{id: "feynman", name: "Feynman", dir: ".feynman/agent", bin: "feynman", in: feynmanIn,
+		asleep: func(key string) func(map[string]string) []Option {
+			if key == "model" {
+				return func(cur map[string]string) []Option {
+					return withVia(ownOptions("", cur["model"]), "feynman", magpieID+"/")
+				}
+			}
+			return nil
+		}},
 	{id: "stepcode", name: "StepCode", dir: ".stepcode", in: stepcodeIn,
 		asleep: wslOwnAsleep("stepcode", "model")},
 	// only its settings.json: its sign-in, sessions and prompt history,
@@ -1178,6 +1189,17 @@ func WSLOpen(a *Agent, path string) (string, error) {
 		return path, nil
 	}
 	return c.open(path)
+}
+
+// WSLLocal is linux, an absolute path as the distro of a spells it
+// (one an agent's own config names), where magpie opens it: through the
+// distro's root, below a link where the link leads (WSLOpen).
+func WSLLocal(a *Agent, linux string) (string, error) {
+	d, err := agentDistro(a)
+	if err != nil {
+		return "", err
+	}
+	return d.open(d.local(linux))
 }
 
 // asleep is a stopped distro's agent: its fields read what magpie last
