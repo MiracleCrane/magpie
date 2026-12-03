@@ -172,6 +172,18 @@ text, or imported, carries its picks and no template: they are another
 magpie's models. Rating reads every model's price, once per build and only
 when a group follows one: about 0.2s more a build at 6,000 models.
 
+## Routed Codex context-window recovery
+
+A routed Codex user turn with complete input can recover once when the selected
+Codex account sends HTTP 400 with an explicit context_length_exceeded error
+before any output. Magpie requests native compaction of the prefix on that same
+model and account, then sends the original pending user item with the returned
+compaction prefix. It keeps the tools and other turn parameters. Delta requests,
+tool continuations and side calls are not replayed. An invalid or refused compact
+response leaves the original failure in place. The recovery changes neither
+Codex settings nor the transcript on disk; it is a wire recovery, not a Codex
+checkpoint. See internal/gateway/codex_turn_overflow.go and its offline tests.
+
 ## Codex titles, descriptions, summaries and predictions
 
 Codex's title and description requests are independent hidden turns. The

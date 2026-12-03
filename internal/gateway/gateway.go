@@ -6990,6 +6990,12 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 		// once, never again in another shape
 		return res, err
 	}
+	if err == nil && !compactWire && to == provider.Responses && path == "/responses" &&
+		p.Account != nil && p.Account.Agent == "codex" && res.StatusCode == http.StatusBadRequest {
+		if next := s.retryCodexFullTurnAfterOverflow(ctx, p, body, in, res); next != res {
+			return next, nil
+		}
+	}
 	if err == nil && compactWire && compactOverflowStatus(res.StatusCode) {
 		// Routed Codex accounts have the same oversized replay as the
 		// direct sign-in. Retry here to keep the selected account and model.
