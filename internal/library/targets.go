@@ -950,7 +950,8 @@ var pluginMCP = map[string]mcpFormat{
 	"alma": fmtAlma, "antigravity": fmtAntigravity, "claude": fmtClaude,
 	"cline": fmtCline, "codex": fmtCodex, "commandcode": fmtCommandCode,
 	"copilot": fmtCopilot, "crush": fmtCrush, "cursor": fmtCursor,
-	"devin": fmtDevin, "gemini": fmtGemini, "goose": fmtGoose, "grok": fmtGrok,
+	"devin": fmtDevin, "freehand": fmtFreehand, "gemini": fmtGemini,
+	"goose": fmtGoose, "grok": fmtGrok,
 	"hermes": fmtHermes, "kimi": fmtKimi, "omp": fmtOmp, "opencode": fmtOpenCode,
 	"zed": fmtZed,
 }
@@ -1581,6 +1582,11 @@ func Takes(q, kind string) (string, error) {
 	// its servers there, while it isn't on this one: an app found by its
 	// program alone (Kiro CLI) too
 	if kind == "mcp" && a.WSL == "" && isRemote(a.ID) && targetByID(a.ID) == nil {
+		return a.ID, nil
+	}
+	// one on another computer syncing this library (elsewhere.go) is
+	// given it there, when that computer told of a place for it
+	if a.WSL == "" && elsewhereTakes(a.ID, kind) && targetByID(a.ID) == nil {
 		return a.ID, nil
 	}
 	// an app found by its program alone (Kiro CLI), or by its own folder

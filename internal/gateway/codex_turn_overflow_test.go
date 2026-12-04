@@ -86,7 +86,7 @@ func TestCodexFullTurnOverflowRecovery(t *testing.T) {
 			}
 			history := strings.Repeat("older reply ", 500)
 			body := []byte("{\"model\":\"gpt-6.1-sol\",\"stream\":true,\"input\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"" + history + "\"},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"NEW-MESSAGE\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AA==\"}]}],\"tools\":[{\"type\":\"function\",\"name\":\"test_tool\",\"parameters\":{\"type\":\"object\"}}]" + tc.extra + "}")
-			got, err := s.forward(ctx, p, provider.Responses, "/responses", body, in)
+			got, err := s.forward(ctx, p, provider.Responses, "gpt-6.1-sol", "/responses", body, in)
 			if err != nil {
 				t.Fatal(err)
 			}

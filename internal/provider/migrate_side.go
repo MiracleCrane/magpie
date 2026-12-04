@@ -97,7 +97,7 @@ func init() {
 	// names, as the built-in does: the homes stay where they are.
 	movers["grok"] = &mover{
 		pkg:    "@magpie-community/opencode-grok-auth",
-		min:    "0.2.13", // 0.2.13: a renewal Grok Build logs as Failed(SelfHealing) (auth.x.ai slow or unreachable within its ~5 s) is told as one that passes by itself, after 30 min, once, and the backoff survives a restart (plugins#1711); the reasons for earlier mins are in this line's git history
+		min:    "0.2.14", // 0.2.14: Grok Build 2's Cursor sign-in (cursor::session) is never sent as the xAI one, and its failure says how to go back (plugins#1910); the reasons for earlier mins are in this line's git history
 		agents: []string{"grok"},
 		out: func() ([]Moving, error) {
 			var out []Moving
@@ -210,7 +210,7 @@ func init() {
 	// the plugin reads cursor-agent's token as the built-in does.
 	movers["cursor"] = &mover{
 		pkg:    "@magpie-community/opencode-cursor-auth",
-		min:    "0.2.63", // 0.2.63: asked with own, the plugin lists its own conversations' calls marked own, which magpie keeps as served by its gateway and shares with the computers reading the same account, so they don't count them again (plugins#1835, fivvvvvv); the reasons for earlier mins are in this line's git history
+		min:    "0.2.69", // 0.2.69: a step that writes while its web_search is still running, and Cursor's own web_fetch beside web_search, no longer end in a 502 (plugins#1950, plugins#1954, plugins#635); the reasons for earlier mins are in this line's git history
 		agents: []string{"cursor"},
 		out: func() ([]Moving, error) {
 			if CursorExecutable() == "" || cursorSignedOut() {

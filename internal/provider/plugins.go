@@ -338,6 +338,16 @@ func pluginModel(pp plugin.Provider, id string) (plugin.Model, bool) {
 			return m, true
 		}
 	}
+	// an id the plugin listed a model by before (plugin_former.go): that
+	// model, asked under the id, which its plugin still takes
+	if now, ok := pluginNowID(pp, id); ok {
+		for _, m := range pp.Models {
+			if m.ID == now {
+				m.ID, m.APIID = id, id
+				return m, true
+			}
+		}
+	}
 	if len(settings.SharedModelIDs()) == 0 {
 		return plugin.Model{}, false
 	}
@@ -590,7 +600,12 @@ func (a *Account) pluginLists(model string) bool {
 	}
 	for _, ac := range pp.Accounts {
 		if ac.Key == a.pluginKey && toldList(ac) != nil {
-			return slices.Contains(ac.Models, model)
+			if slices.Contains(ac.Models, model) {
+				return true
+			}
+			// an id the plugin listed a model by before (plugin_former.go)
+			now, ok := pluginNowID(pp, model)
+			return ok && slices.Contains(ac.Models, now)
 		}
 	}
 	return true
@@ -640,7 +655,10 @@ func pluginProviderServing(pp plugin.Provider, l pluginLogin, keys []string) Pro
 		return serves(pp)
 	}
 	a.fetch = func(ctx context.Context) ([]catalog.Model, error) {
-		ps, err := plugin.Providers(ctx)
+		// this provider is asked, though it acts only when asked
+		// (AskedOnly): a fetch of its list is the user's, or a
+		// request's routed to it (newDue leaves it alone)
+		ps, err := plugin.ProvidersAsking(ctx, pp.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -970,8 +988,12 @@ const SentModelHeader = "X-Magpie-Sent-Model"
 // may not exist or you may not have access to it.", from the API
 // {"type":"not_found_error","message":"model: claude-mythos-5-2"} — that
 // model rests on that account, not the account for all its models
-// (ZacharyZhang on X).
-var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通)`)
+// (ZacharyZhang on X). And a relay's 400 for a model the channel it
+// landed on doesn't know while its other channels serve it, code
+// invalid_model, words 「上游不认识这个模型」: an underscore isn't "invalid
+// model", and 不认识 wasn't among the Chinese words, so a group ended at
+// that member.
+var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
 
 // signInWords are words of a refusal about the sign-in itself, which a
 // model named beside them doesn't make the model's: "model gpt-x: invalid
@@ -1046,6 +1068,7 @@ func init() {
 	// a plugin provider switched off in magpie isn't asked its models:
 	// Off means no request goes to it (ChangQiu on Discord)
 	plugin.ListingOff = pluginsOff
+	plugin.ListingAskedOnly = askedOnlyIDs
 	// a models hook saying its account's sign-in expired marks it, as a
 	// built-in whose model list the vendor refused marked the account
 	plugin.OnSignIn(signInToldByHost)

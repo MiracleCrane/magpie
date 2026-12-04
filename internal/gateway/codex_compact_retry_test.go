@@ -115,7 +115,7 @@ func TestRoutedCodexCompactRetriesWithoutChangingAccounts(t *testing.T) {
 	b = withoutTestCompactTrigger(t, b)
 	hdr := http.Header{}
 	ctx := context.WithValue(context.Background(), codexCompactWireKey{}, true)
-	res, err := New().forward(ctx, p, provider.Responses, "/responses", []byte(b), hdr)
+	res, err := New().forward(ctx, p, provider.Responses, "gpt-6.1-sol", "/responses", []byte(b), hdr)
 	if err != nil {
 		t.Fatal(err)
 	}

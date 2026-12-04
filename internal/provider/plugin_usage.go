@@ -89,9 +89,9 @@ func pluginAskableLogins(pp plugin.Provider) []Login {
 }
 
 // usageWithheld are the plugin providers whose allowance magpie doesn't
-// ask for: Antigravity's (agy-cli, agy-tui, and the withdrawn Antigravity
-// plugin). Reading it is agy's /usage per account, about a dozen calls to
-// Google, asked again every few minutes, and in agy-cli's case through
+// ask for: those that act only when asked (askedOnly), Antigravity's.
+// Reading it is agy's /usage per account, about a dozen calls to Google,
+// asked again every few minutes, and in agy-cli's case through
 // `agy -p`, the one way of running agy that Google can tell apart from its
 // own TUI; developers said it puts the account at risk (xuanwo on X). T3
 // Code, which runs agy as agy-cli does (agy acp), asks Google nothing of
@@ -99,7 +99,7 @@ func pluginAskableLogins(pp plugin.Provider) []Login {
 // own. "Switch agy's account automatically", which the user turns on, reads
 // the account agy is on (agySwitchReading), and a refresh of agy-cli's
 // card or account row reads it once (agy_asked.go).
-var usageWithheld = map[string]bool{agyCLIID: true, "agy-tui": true, "antigravity": true}
+var usageWithheld = askedOnly
 
 // UsageWithheld says magpie asks plugin provider id for no account's
 // usage (usageWithheld), so the editor says so in place of a reading.
@@ -144,9 +144,13 @@ func UsageUnread(agent string) string {
 			return ""
 		}
 		why := "usage not read: asking Google for it every few minutes puts the account at risk"
-		if pp.ID == agyCLIID {
+		switch pp.ID {
+		case agyCLIID:
 			// read when the user asks, the account agy is on (agy_asked.go)
 			why = "usage read only when you ask, for the account agy is on: magpie quota refresh agy-cli"
+		case agyTUIID:
+			// read when the user asks, each account (agyTUICardFetches)
+			why = "usage read only when you ask: magpie quota refresh agy-tui <account>"
 		}
 		if pp.ID == agyCLIID && agyAutoSwitching() {
 			why += "; Switch by itself reads the account agy is on, and app.log says why it didn't switch"
@@ -190,7 +194,7 @@ func pluginLoginQuota(ctx context.Context, l Login) SubscriptionQuota {
 		q.Error = "no such plugin provider"
 		return q
 	}
-	asked := pp.ID == agyCLIID && isAgyAsked(ctx)
+	asked := readWhenAsked(pp.ID) && isAgyAsked(ctx)
 	if UsageWithheld(pp.ID) && !isAgySwitchReading(ctx) && !asked {
 		q.Error = errUsageWithheld
 		return q
@@ -217,7 +221,13 @@ func pluginLoginQuota(ctx context.Context, l Login) SubscriptionQuota {
 	defer cancel()
 	began := pluginSignInAt()
 	read := plugin.AccountUsage
-	if printOnly {
+	switch {
+	case asked:
+		// the user's refresh: agy-cli may let agy renew an ended sign-in,
+		// which Switch automatically's reading never does (plugins#1923);
+		// agy-tui reads with `agy usage` in the account's home either way
+		read = plugin.AccountUsageAsked
+	case printOnly:
 		read = plugin.AccountUsagePrintOnly
 	}
 	u, err := read(ctx, pp.ID, key)
