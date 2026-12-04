@@ -1,0 +1,8 @@
+{
+  "name": "magpie-openai-api-spend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "description": "Read-only OpenAI organization spend card for Magpie"
+}
