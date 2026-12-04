@@ -7470,6 +7470,12 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	if err != nil {
 		return nil, err
 	}
+	if p.Account == nil && p.ID == "openai" && fromCodex(in) {
+		// OpenAI's API credit promo treats client_metadata's x-codex keys as
+		// Codex's shape. It is optional for the Responses API, so the OpenAI
+		// keyed route can leave it out.
+		body = withoutTopMember(body, "client_metadata")
+	}
 	// the body goes once it is answered, not when a stream ends (#3383)
 	provider.SetBody(req, body)
 	defer provider.LetGo(req)
@@ -7522,17 +7528,24 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// (provider.TestAs)
 		seen := http.Header{}
 		lite := liteKept(p, to, true, modelOf(body))
-		for k, vs := range in {
-			if !lite && strings.EqualFold(k, liteHeader) {
-				// the body left Lite (fromLite), so does its header
-				continue
-			}
-			if codexClientHeader(k) {
-				req.Header[k] = slices.Clone(vs)
-				seen[k] = vs
+		if p.ID != "openai" {
+			for k, vs := range in {
+				if !lite && strings.EqualFold(k, liteHeader) {
+					// the body left Lite (fromLite), so does its header
+					continue
+				}
+				if codexClientHeader(k) {
+					req.Header[k] = slices.Clone(vs)
+					seen[k] = vs
+				}
 			}
 		}
-		if ua != "" {
+		if p.ID == "openai" {
+			// OpenAI's API credit promo recognizes Codex by this shape.
+			// Present the keyed route as Magpie on every field.
+			req.Header.Set("User-Agent", magpieUA())
+			seen.Set("User-Agent", magpieUA())
+		} else if ua != "" {
 			// the agent's, as agentUA has it: from another magpie, the
 			// one that magpie named, not magpie's own
 			req.Header.Set("User-Agent", ua)

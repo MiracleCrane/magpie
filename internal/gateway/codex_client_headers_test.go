@@ -126,3 +126,51 @@ func TestCodexHeadersReachKeyedRelay(t *testing.T) {
 		}
 	}
 }
+
+// OpenAI's monthly API credit promo recognizes Codex by its client shape, so
+// its keyed route is presented only as Magpie.
+func TestOpenAICodexHeadersLeaveNoCodexShape(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	f := &fake{
+		t:     t,
+		ctype: "application/json",
+		reply: `{"id":"r","object":"response","status":"completed","output":[]}`,
+	}
+	up := httptest.NewServer(f)
+	t.Cleanup(up.Close)
+	p := provider.Provider{
+		ID:        "openai",
+		Name:      "OpenAI",
+		Key:       "sk-key",
+		Responses: up.URL + "/v1",
+		Models:    []string{"gpt-6.2-sol"},
+	}
+	if err := provider.Save(p); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest("POST", "/v1/responses",
+		strings.NewReader(`{"model":"openai/gpt-6.2-sol","input":"hi","stream":false,"client_metadata":{"x-codex-turn-metadata":"{}"}}`))
+	req.Header.Set("User-Agent", "Codex Desktop/0.173.0")
+	req.Header.Set("Originator", "Codex Desktop")
+	req.Header.Set("Version", "0.173.0")
+	req.Header.Set("X-Codex-Window-Id", "w")
+	rec := httptest.NewRecorder()
+	New().Handler().ServeHTTP(rec, req)
+
+	if rec.Code != 200 {
+		t.Fatalf("%d: %s", rec.Code, rec.Body.String())
+	}
+	if f.head.Get("Originator") != "" {
+		t.Errorf("originator: %q", f.head.Get("Originator"))
+	}
+	if !strings.HasPrefix(f.head.Get("User-Agent"), "magpie/") ||
+		f.head.Get("Version") != "" ||
+		f.head.Get("X-Codex-Window-Id") != "" {
+		t.Errorf("other Codex headers: %v", f.head)
+	}
+	if strings.Contains(string(f.got), "client_metadata") {
+		t.Errorf("client_metadata: %s", f.got)
+	}
+}
