@@ -16,6 +16,7 @@ import (
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -37,6 +38,11 @@ type routeJSON struct {
 	Cost         float64 `json:"cost"`
 	Priced       bool    `json:"priced"`
 	Unpriced     int     `json:"unpriced"`
+	// Alone is what the same calls would have cost on the priciest member
+	// of the routing group it asked for (routeAlone): the stage floats up
+	// what the route saved when it is more than Cost. 0 for a route of no
+	// such group, or one not priced whole
+	Alone float64 `json:"alone,omitempty"`
 }
 
 // Name polling reuses the history evidence already loaded by this view. Never
@@ -90,7 +96,15 @@ func pricedRoutes(routes []gateway.Route) []routeJSON {
 	}
 	routes = gw.ResolveTitleParents(routes)
 	out := make([]routeJSON, 0, len(routes))
-	priceOf := usage.NewPricer()
+	// when the settings can't be read, no route is priced (unknown), never
+	// at the defaults' prices, which leave out any price the user set. The
+	// pricer reads them itself: it is in usage's ledger.go, which
+	// requests-v1.bin's key hashes (rowSource)
+	var priceOf func([]usage.Record) usage.Totals
+	_, unread := settings.SharedChecked()
+	if unread == nil {
+		priceOf = usage.NewPricer()
+	}
 	ids := make([]string, 0, len(routes))
 	for _, r := range routes {
 		if r.Agent == "codex" {
@@ -123,7 +137,10 @@ func pricedRoutes(routes []gateway.Route) []routeJSON {
 		for i, u := range r.Usage {
 			recs[i] = u.PricingRecord(r.Time)
 		}
-		sum := priceOf(recs)
+		sum := usage.Totals{Calls: len(recs), Unpriced: len(recs)}
+		if unread == nil {
+			sum = priceOf(recs)
+		}
 		// Old history and calls without token counts stay unknown, not free.
 		priced := sum.Calls > sum.Unpriced && sum.Input+sum.Output > 0
 		name := ""
@@ -134,7 +151,11 @@ func pricedRoutes(routes []gateway.Route) []routeJSON {
 			}
 			name = titles[id]
 		}
-		out = append(out, routeJSON{Route: r, SessionTitle: name, Cost: sum.Cost, Priced: priced, Unpriced: sum.Unpriced})
+		alone := 0.0
+		if priced {
+			alone = routeAlone(r.Model, recs, sum.Unpriced)
+		}
+		out = append(out, routeJSON{Route: r, SessionTitle: name, Cost: sum.Cost, Priced: priced, Unpriced: sum.Unpriced, Alone: alone})
 	}
 	return out
 }

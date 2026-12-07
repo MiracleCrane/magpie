@@ -107,7 +107,7 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 		return
 	}
 	// a model a pause rule holds for now is out, as for a chat
-	ms, paused := provider.PausedOut(g, ms, agentOf(r), "", ruleClock())
+	ms, paused := provider.PausedOut(g, ms, ruleAgentOf(r), "", ruleClock())
 	if len(ms) == 0 && len(paused) > 0 {
 		writeError(w, provider.Chat, http.StatusServiceUnavailable, pausedError(asked, paused))
 		return
@@ -468,7 +468,7 @@ func (s *Server) askDecideTries(wait time.Duration, cs []candidate, intents []st
 		switch {
 		case wait < full && ctx.Err() != nil && !errors.As(err, &refused) && !errors.As(err, &answer):
 			// cut off by the request's wait running out, not its own
-			return verdict{}, cutShort(c.p.Name+"/"+c.model, wait, full)
+			return verdict{}, cutShort(c.p.Name+"/"+c.model, wait)
 		case errors.As(err, &refused):
 			s.decideFailed(c, refused.status, refused.header, refused.body)
 		case errors.As(err, &answer), errors.Is(err, context.Canceled):

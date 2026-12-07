@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,12 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
 
 const quotaUsage = `usage: magpie quota [<provider>…] [--json]
-       magpie quota reset [<codex account>] [--card <n>] [--yes]
+       magpie quota reset [<codex account>|<provider>[/<account>]] [--card <n>] [--yes]
        magpie quota auto-reset [<codex account>] [week|expiring] [on|off]
        magpie quota auto-reset lead [<minutes or hours, like 30m or 3h>|default]
        magpie quota auto-reset days [<least>-<most>, like 0-7|default]
@@ -32,6 +32,9 @@ const quotaUsage = `usage: magpie quota [<provider>…] [--json]
   last answered through the gateway, and last: true on the latest; the gateway answers the same at
   GET http://127.0.0.1:3425/v1/magpie/quotas (on the port in Settings' Gateway address), and to another machine only while magpie is
   shared on the local network, with its key as the API key (Authorization: Bearer or x-api-key)
+  A plugin's card that holds resets of its own (MiniMax's reset cards) says how many
+  too; quota reset minimax-code[/<account>] uses the one that runs out first, asking
+  first in the plugin's words (named or not when Codex isn't signed in).
   A Codex account that holds rate-limit resets says how many; quota reset spends one,
   starting the account's current windows again (the one Codex is signed in to unless
   named): the one that runs out first, or with --card n the nth to run out (2 the
@@ -237,9 +240,12 @@ func resetsCell(r *provider.ResetCredits, agent, user string) string {
 	return cell
 }
 
-// quotaResetCmd: magpie quota reset [<codex account>] [--card <n>] [--yes]
-// — spends one of the account's rate-limit resets, once the user has said
-// so: the one that runs out first, or the nth to run out.
+// quotaResetCmd: magpie quota reset [<codex account>|<provider>[/<account>]]
+// [--card <n>] [--yes] — spends one of the account's rate-limit resets,
+// once the user has said so: the one that runs out first, or the nth to
+// run out. A plugin's card with a reset of its own (its action "reset",
+// MiniMax's 重置卡) is used through its plugin: named by its provider, or
+// on its own when Codex isn't signed in.
 func quotaResetCmd(args []string) error {
 	yes, user, card := false, "", 0
 	for i := 0; i < len(args); i++ {
@@ -271,9 +277,22 @@ func quotaResetCmd(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(provider.Asked(context.Background()), 20*time.Second)
 	defer cancel()
+	cards := quotaActionCards(ctx)
+	if q, act, err := pluginResetCard(cards, user); err != nil {
+		return err
+	} else if act != nil {
+		if card > 0 {
+			return fmt.Errorf("--card is for Codex's resets; %s uses the one that runs out first", q.Name)
+		}
+		who := q.Name
+		if q.User != "" {
+			who += " · " + q.Shown()
+		}
+		return pressCardAction(q, who, act, yes)
+	}
 	// what the account holds, and whose it is when none was named
 	var held *provider.SubscriptionQuota
-	for _, q := range provider.SubscriptionUsage(ctx) {
+	for _, q := range cards {
 		if q.Provider == "codex" && (user == "" || strings.EqualFold(q.User, user)) {
 			held = &q
 			break
@@ -285,7 +304,10 @@ func quotaResetCmd(args []string) error {
 		}
 		return fmt.Errorf("Codex isn't signed in")
 	}
-	who := cmp.Or(held.User, "the ChatGPT account")
+	who := "the ChatGPT account"
+	if held.User != "" {
+		who = shownAccount("codex", held.User)
+	}
 	if held.Resets == nil && held.Error == "" {
 		return fmt.Errorf("%s holds no rate-limit reset", who)
 	}
@@ -330,6 +352,54 @@ func quotaResetCmd(args []string) error {
 	}
 	fmt.Println(green.Render("✓"), who+":", out.Text())
 	return nil
+}
+
+// pluginResetCard is the plugin card whose reset quota reset uses, and
+// that action: the card of the provider named (with its account, when
+// more than one has a reset), or with none named, the only card with a
+// reset when no Codex account is signed in. A nil action is Codex's turn.
+func pluginResetCard(cards []provider.SubscriptionQuota, name string) (provider.SubscriptionQuota, *plugin.UsageAction, error) {
+	id, user, _ := strings.Cut(name, "/")
+	hasReset := func(q provider.SubscriptionQuota) *plugin.UsageAction {
+		for i := range q.Actions {
+			if q.Actions[i].ID == "reset" {
+				return &q.Actions[i]
+			}
+		}
+		return nil
+	}
+	var theirs, with []provider.SubscriptionQuota
+	for _, q := range cards {
+		switch {
+		case name == "" && q.Provider == "codex":
+			return q, nil, nil
+		case name == "" && hasReset(q) != nil:
+			with = append(with, q)
+		case name != "" && q.Provider != "codex" && strings.EqualFold(q.Provider, id) &&
+			(user == "" || strings.EqualFold(q.User, user) || q.Alias != "" && strings.EqualFold(q.Alias, user)):
+			theirs = append(theirs, q)
+			if hasReset(q) != nil {
+				with = append(with, q)
+			}
+		}
+	}
+	if name != "" && len(theirs) == 0 {
+		// a Codex account, or nothing of that name: Codex's own words say which
+		return provider.SubscriptionQuota{}, nil, nil
+	}
+	switch {
+	case len(with) == 1:
+		return with[0], hasReset(with[0]), nil
+	case len(with) > 1:
+		var us []string
+		for _, q := range with {
+			us = append(us, q.Provider+"/"+q.User)
+		}
+		return provider.SubscriptionQuota{}, nil, fmt.Errorf("%d accounts hold resets: name one, %s", len(with), strings.Join(us, " or "))
+	case name != "":
+		return provider.SubscriptionQuota{}, nil, fmt.Errorf("%s holds no reset to use", name)
+	}
+	return provider.SubscriptionQuota{}, nil, nil
 }
 
 // ordinal is n as "1st", "2nd", "3rd", "4th".
@@ -388,7 +458,7 @@ func quotaAutoResetCmd(args []string) error {
 			return nil
 		}
 		for _, u := range on {
-			fmt.Println(green.Render("●"), u, muted.Render(autoResetSay(u)))
+			fmt.Println(green.Render("●"), shownAccount("codex", u), muted.Render(autoResetSay(u)))
 		}
 		return nil
 	}
@@ -396,8 +466,9 @@ func quotaAutoResetCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	who := shownAccount("codex", user) // by the name the user gave it
 	if !set {
-		fmt.Println(user, autoResetSay(user))
+		fmt.Println(who, autoResetSay(user))
 		printResetsUsed(user)
 		return nil
 	}
@@ -411,13 +482,13 @@ func quotaAutoResetCmd(args []string) error {
 	}
 	switch week, expiring := provider.CodexAutoResetWhen(user); {
 	case week && expiring:
-		fmt.Println(green.Render("✓"), user+":", "uses a reset by itself once its week is used up and no other account can answer, or before its credits are spent, one a week at most, and the one about to expire "+leadWords(settings.Load().ResetLead())+" before it does, or at once when held up past then")
+		fmt.Println(green.Render("✓"), who+":", "uses a reset by itself once its week is used up and no other account can answer, or before its credits are spent, one a week at most, and the one about to expire "+leadWords(settings.Load().ResetLead())+" before it does, or at once when held up past then")
 	case week:
-		fmt.Println(green.Render("✓"), user+":", "uses a reset by itself once its week is used up and no other account can answer, or before its credits are spent, one a week at most; one about to expire is left to run out")
+		fmt.Println(green.Render("✓"), who+":", "uses a reset by itself once its week is used up and no other account can answer, or before its credits are spent, one a week at most; one about to expire is left to run out")
 	case expiring:
-		fmt.Println(green.Render("✓"), user+":", "uses the reset about to expire "+leadWords(settings.Load().ResetLead())+" before it does, or at once when held up past then; a week used up is waited out")
+		fmt.Println(green.Render("✓"), who+":", "uses the reset about to expire "+leadWords(settings.Load().ResetLead())+" before it does, or at once when held up past then; a week used up is waited out")
 	default:
-		fmt.Println(green.Render("✓"), user+":", "no longer uses a reset by itself")
+		fmt.Println(green.Render("✓"), who+":", "no longer uses a reset by itself")
 	}
 	return nil
 }
@@ -659,16 +730,16 @@ func quotaCreditsCmd(args []string) error {
 			return nil
 		}
 		for _, u := range off {
-			fmt.Println(muted.Render("○"), u, muted.Render("doesn't spend its credits: held once magpie reads a window used up"))
+			fmt.Println(muted.Render("○"), shownAccount("codex", u), muted.Render("doesn't spend its credits: held once magpie reads a window used up"))
 		}
 		for _, u := range first {
 			if provider.CodexCreditsFirst(u) {
-				fmt.Println(muted.Render("◑"), u, muted.Render("spends its credits before moving to another account"))
+				fmt.Println(muted.Render("◑"), shownAccount("codex", u), muted.Render("spends its credits before moving to another account"))
 			}
 		}
 		for _, u := range last {
 			if provider.CodexCreditsLast(u) {
-				fmt.Println(muted.Render("◐"), u, muted.Render("spends its credits only after every other account, key and fallback"))
+				fmt.Println(muted.Render("◐"), shownAccount("codex", u), muted.Render("spends its credits only after every other account, key and fallback"))
 			}
 		}
 		return nil
@@ -677,16 +748,17 @@ func quotaCreditsCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	who := shownAccount("codex", user) // by the name the user gave it
 	if mode == "" {
 		switch provider.CodexCreditsMode(user) {
 		case provider.CreditsOn:
-			fmt.Println(user, "spends its credits once its allowance is used up")
+			fmt.Println(who, "spends its credits once its allowance is used up")
 		case provider.CreditsFirst:
-			fmt.Println(user, "spends its credits once its allowance is used up, before moving to another account")
+			fmt.Println(who, "spends its credits once its allowance is used up, before moving to another account")
 		case provider.CreditsLast:
-			fmt.Println(user, "spends its credits once its allowance is used up, only after every other account, key and fallback")
+			fmt.Println(who, "spends its credits once its allowance is used up, only after every other account, key and fallback")
 		default:
-			fmt.Println(user, "doesn't spend its credits: once magpie reads a window used up it is held till it renews")
+			fmt.Println(who, "doesn't spend its credits: once magpie reads a window used up it is held till it renews")
 		}
 		return nil
 	}
@@ -695,13 +767,13 @@ func quotaCreditsCmd(args []string) error {
 	}
 	switch mode {
 	case provider.CreditsOn:
-		fmt.Println(green.Render("✓"), user+":", "spends its credits once its allowance is used up, so a task goes on")
+		fmt.Println(green.Render("✓"), who+":", "spends its credits once its allowance is used up, so a task goes on")
 	case provider.CreditsFirst:
-		fmt.Println(green.Render("✓"), user+":", "spends its credits before moving to another account: routing and Codex's sign-in stay on it while it holds credits")
+		fmt.Println(green.Render("✓"), who+":", "spends its credits before moving to another account: routing and Codex's sign-in stay on it while it holds credits")
 	case provider.CreditsLast:
-		fmt.Println(green.Render("✓"), user+":", "spends its credits once its allowance is used up, but only after every other account, key and fallback that isn't on its credits")
+		fmt.Println(green.Render("✓"), who+":", "spends its credits once its allowance is used up, but only after every other account, key and fallback that isn't on its credits")
 	default:
-		fmt.Println(green.Render("✓"), user+":", "no longer spends its credits: once magpie reads a window used up, requests go to the other accounts till it renews")
+		fmt.Println(green.Render("✓"), who+":", "no longer spends its credits: once magpie reads a window used up, requests go to the other accounts till it renews")
 	}
 	return nil
 }
@@ -716,7 +788,16 @@ func codexAccountNamed(user string) (string, error) {
 		}
 		return live, nil
 	}
-	if !slices.ContainsFunc(provider.Logins("codex"), func(l provider.Login) bool { return strings.EqualFold(l.User, user) }) {
+	// or by the name the user gave it (magpie accounts alias)
+	ls := provider.Logins("codex")
+	users := make([]string, len(ls))
+	for i, l := range ls {
+		users[i] = l.User
+	}
+	if u, err := provider.AccountByName("codex", users, user); err != nil || u != "" {
+		return u, err
+	}
+	if !slices.ContainsFunc(ls, func(l provider.Login) bool { return strings.EqualFold(l.User, user) }) {
 		if live, ok := provider.CodexSignedIn(); !ok || !strings.EqualFold(live, user) {
 			return "", fmt.Errorf("no ChatGPT account %s", user)
 		}
@@ -835,10 +916,25 @@ func withUntold(qs []provider.Quota, only []string) ([]provider.Quota, error) {
 		if err != nil {
 			return nil, err
 		}
-		qs = append(qs, provider.Quota{Provider: p.ID, Name: p.Name, Kind: "balance", Windows: []provider.QuotaSpan{},
-			Error: "not configured · no balance endpoint known for it; set Balance URL and Balance field in its editor"})
+		qs = append(qs, untold(*p))
 	}
 	return qs, nil
+}
+
+// untold is the card of p, named to `magpie quota`, that no reading gave.
+// A subscription's account (p.Account) has nothing read of it yet, which
+// is never a key with no balance endpoint: agy-cli's card, gone while its
+// read was still under way, was called "kind: balance" (#9061).
+func untold(p provider.Provider) provider.Quota {
+	if p.Account != nil {
+		why := provider.UsageUnread(p.Account.UsageAgent())
+		if why == "" {
+			why = "no reading of it yet · magpie quota refresh " + p.ID + " reads it"
+		}
+		return provider.Quota{Provider: p.ID, Name: p.Name, Kind: "subscription", Windows: []provider.QuotaSpan{}, Error: why}
+	}
+	return provider.Quota{Provider: p.ID, Name: p.Name, Kind: "balance", Windows: []provider.QuotaSpan{},
+		Error: "not configured · no balance endpoint known for it; set Balance URL and Balance field in its editor"}
 }
 
 // quotaHistoryCmd: magpie quota history [<provider|account>…] [--days <n>] [--json]
@@ -898,7 +994,7 @@ func quotaHistoryCmd(args []string) error {
 	for _, h := range hs {
 		title := h.Provider
 		if h.User != "" {
-			title += " · " + h.User
+			title += " · " + shownAccount(h.Provider, h.User)
 		}
 		fmt.Println(bold.Render(title))
 		for _, l := range h.Lines {

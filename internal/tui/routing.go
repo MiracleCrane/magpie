@@ -169,7 +169,7 @@ func nextStays(g *provider.Group) error {
 func (m model) updateGroups(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	n := len(m.groups)
 	key := msg.String()
-	if key != "d" {
+	if key != "d" && key != "u" {
 		m.confirm = ""
 	}
 	switch key {
@@ -215,6 +215,24 @@ func (m model) updateGroups(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = modeGroup
 	case "o":
 		return m, saveGroup(g.ID, nextRouting, trf("%s routing changed", g.Name))
+	case "u":
+		// a found group the user changed, magpie's again (chen on Discord;
+		// the GUI's "Restore magpie's auto-discovered group"), asked first
+		if !provider.FoundChanged()[g.ID] {
+			return m, nil
+		}
+		if m.confirm != "refind/"+g.ID {
+			m.confirm = "refind/" + g.ID
+			m.flash, m.flashOK = trf("press u again to give %s back to magpie · history keeps your version", g.Name), false
+			return m, nil
+		}
+		m.confirm = ""
+		return m, func() tea.Msg {
+			if err := provider.RefindGroup(g.ID); err != nil {
+				return flashMsg{text: err.Error()}
+			}
+			return flashMsg{text: trf("%s is magpie's auto-discovered group again", g.Name), ok: true}
+		}
 	case "d":
 		if m.confirm != "group/"+g.ID {
 			m.confirm = "group/" + g.ID
@@ -260,8 +278,9 @@ func memberOptions(skip []string, self string) []agent.Option {
 		}
 	}
 	if self == "" || decides {
-		// those of a provider's picks, as the Routing view's picker offers
-		for _, e := range provider.OfferedDeciders(nil) {
+		// those of a provider's picks and those named already, as the
+		// Routing view's picker offers (provider.PickerDeciders)
+		for _, e := range provider.PickerDeciders() {
 			if !slices.Contains(skip, e.ID) {
 				out = append(out, agent.Option{Value: e.ID, Note: e.Name + " · " + tr("decision model")})
 			}

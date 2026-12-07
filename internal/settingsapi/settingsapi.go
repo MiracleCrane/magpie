@@ -28,7 +28,7 @@ import (
 // written.
 var Keys = []string{
 	// Appearance
-	"theme", "contrast", "accent", "colorblind", "reduceMotion", "noBird", "lang", "uiFont", "codeFont",
+	"theme", "contrast", "accent", "colorblind", "reduceMotion", "noBird", "noSavings", "lang", "uiFont", "codeFont", "fallbackFont",
 	// the tray, the Dock and this computer
 	"tray", "dock", "dockWindow", "dockNever", "lightweight", "gpuRendering", "keepAwake", "keepAwakeDisplay",
 	"noWSLAgents", "sessionTerminal", "signInLinkOnly", "quitNoAsk", "restoreOnQuit", "name",
@@ -46,13 +46,13 @@ var Keys = []string{
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
 	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap",
-	"vision", "visionEffort", "imageGen", "videoGen", "imageTimeout", "imageResolution", "classifyTimeout", "translate",
+	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "groupDraft",
 	// what every routing group does that says nothing of its own, and
 	// where every provider's requests go on to after its own fallbacks
 	"groupSink", "groupFirstToken", "groupPatience", "fallback",
 	"searcher", "searcherThen", "searcherEffort", "searchFirst",
 	// updates
-	"noUpdatePill", "noAutoUpdate", "updateEvery", "noAutoDownload", "autoRestart", "updateChannel",
+	"noUpdatePill", "noWhatsNew", "noAutoUpdate", "updateEvery", "noAutoDownload", "autoRestart", "updateChannel",
 }
 
 // Choices are the values a setting with a closed set takes, for
@@ -183,6 +183,9 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["codeFont"]; !sent || web {
 		in.CodeFont = cur.CodeFont
 	}
+	if _, sent := fields["fallbackFont"]; !sent || web {
+		in.FallbackFont = cur.FallbackFont
+	}
 	// and pages from before it do not send how often a refusal is asked
 	// again, which null sets back to every one left
 	if _, sent := fields["refusalRetries"]; !sent {
@@ -195,6 +198,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// nor whether updates download by themselves (#2296)
 	if _, sent := fields["noAutoDownload"]; !sent {
 		in.NoAutoDownload = cur.NoAutoDownload
+	}
+	// nor whether the release notes open by themselves after an update
+	if _, sent := fields["noWhatsNew"]; !sent {
+		in.NoWhatsNew = cur.NoWhatsNew
 	}
 	// nor whether replies ask for a shorter final answer, drawn by the
 	// gateway's settings script (#8530)
@@ -241,6 +248,11 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["translate"]; !sent {
 		in.Translate = cur.Translate
 	}
+	// nor the model routing groups are drafted with, picked in its own
+	// row and in Smart create's preview
+	if _, sent := fields["groupDraft"]; !sent {
+		in.GroupDraft = cur.GroupDraft
+	}
 	// nor how long a routing group's classifier is given (#2934)
 	if _, sent := fields["classifyTimeout"]; !sent {
 		in.ClassifyTimeout = cur.ClassifyTimeout
@@ -285,6 +297,21 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["noBird"]; !sent {
 		in.NoBird = cur.NoBird
 	}
+	// nor whether what the routing groups saved is shown; and its small
+	// cards, which their × keeps away on their own (savings), and the
+	// Routing groups page's panel, which its Hide does, come back when it
+	// is turned On
+	if _, sent := fields["noSavings"]; !sent {
+		in.NoSavings = cur.NoSavings
+	}
+	if _, sent := fields["noSavings"]; sent && !in.NoSavings {
+		in.NoSavingsCard, in.NoSavingsPanel = false, false
+	} else {
+		in.NoSavingsCard, in.NoSavingsPanel = cur.NoSavingsCard, cur.NoSavingsPanel
+	}
+	// and each group's saving line, set by its own route alone and not
+	// brought back by On: it has its own row
+	in.NoGroupSavings = cur.NoGroupSavings
 	// nor whether a Quit asks first while agents go through magpie
 	// (zhujiu on Discord), which the Quit question sets too
 	if _, sent := fields["quitNoAsk"]; !sent {
@@ -342,11 +369,14 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.Visible, in.HiddenModels, in.OrderedModels = cur.Visible, cur.HiddenModels, cur.OrderedModels
 	in.PickedModels = cur.PickedModels       // "only models I pick" (#1337)
 	in.OwnModelsHidden = cur.OwnModelsHidden // an agent's own models left out (#1642)
+	in.OwnModelsShown = cur.OwnModelsShown   // and Codex's switched on under Usage only
 	in.PicksJoin = cur.PicksJoin             // a provider's picks taken in (eiyuuzaki2333)
 	in.FastPicks = cur.FastPicks             // switched in the agents' pickers (#954)
 	in.UltraPicks = cur.UltraPicks           // and sent Ultrafast (#1954)
 	in.AgentEfforts = cur.AgentEfforts       // picked in an agent's row (#1003)
 	in.PluginCheckins = cur.PluginCheckins   // set on its own (plugin-checkin)
+	in.RelayCheckins = cur.RelayCheckins     // set on its own (relay-checkin)
+	in.CheckinAtOf = cur.CheckinAtOf         // set on its own (checkin-at)
 	in.PluginOptions = cur.PluginOptions     // set on its own (plugin-option)
 	in.CheckinOff = cur.CheckinOff           // set on its own (checkin-account)
 	settings.CarryPerModel(&in, &cur)
@@ -392,21 +422,27 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.RedactModelOff = cur.RedactModelOff             // set on its own (privacy-model)
 	in.RedactModelAuto = cur.RedactModelAuto           // set on its own (masking)
 	in.RedactModelDir = cur.RedactModelDir             // set on its own (privacy-model's folder)
+	in.RedactModelDevice = cur.RedactModelDevice       // set on its own (privacy-model's device)
 	in.RedactActions = cur.RedactActions               // set on their own (redact-actions)
 	in.RedactAllow = cur.RedactAllow                   // set on its own (redact-allow)
 	in.DisabledModels = cur.DisabledModels             // set on their own (disabled-models, #1867)
 	in.AgentTelemetryOff = cur.AgentTelemetryOff       // set on its own (agent-telemetry), which writes the agents' files
 	// the request archive on this computer: the archive's switch while no
-	// S3 bucket, and its size in settings.json only
+	// S3 bucket or Azure Blob container, and its size in settings.json only
 	in.RequestArchiveLocal, in.RequestArchiveLocalMB = cur.RequestArchiveLocal, cur.RequestArchiveLocalMB
 	// used or left is the Usage page's toggle as much as Settings', set on its own
 	in.QuotaLeft = cur.QuotaLeft
-	in.AgyQuotaCards = cur.AgyQuotaCards     // set by the local Usage page only
-	in.QuotaReads = cur.QuotaReads           // set on its own (quota-reads)
-	in.SearchAll = cur.SearchAll             // set on its own (search-all)
-	in.SearchCount = cur.SearchCount         // and so is this (search-count)
-	in.UsageOrder = cur.UsageOrder           // the Usage page's, dragged there
-	in.PluginPageOrder = cur.PluginPageOrder // the sidebar plugin pages, dragged there
+	in.QuotaReads = cur.QuotaReads               // set on its own (quota-reads)
+	in.SearchAll = cur.SearchAll                 // set on its own (search-all)
+	in.SearchCount = cur.SearchCount             // and so is this (search-count)
+	in.PageReader = cur.PageReader               // and this (page-reader)
+	in.UsageOrder = cur.UsageOrder               // the Usage page's, dragged there
+	in.PluginPageOrder = cur.PluginPageOrder     // the sidebar plugin pages, dragged there
+	in.PluginPagesFolded = cur.PluginPagesFolded // and folded under their heading (nav/fold)
+	in.NavFolded = cur.NavFolded                 // the sidebar's other groups folded (nav/fold)
+	in.ProviderGroups = cur.ProviderGroups       // the Providers page's own groups (providers/groups)
+	// and where its Ungrouped goes among them, folded or not (the same route)
+	in.ProviderUngroupedAt, in.ProviderUngroupedFolded = cur.ProviderUngroupedAt, cur.ProviderUngroupedFolded
 	// and what the tray panel's Allowances tab leaves out, set there
 	in.PanelUsageHidden = cur.PanelUsageHidden
 	// and the clients the Usage page's Agents list leaves out, set there
@@ -424,7 +460,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// and the providers its Overview shows inside another's card, set there
 	in.UsageBound = cur.UsageBound
 	// how agents' lists name models, set on its own for the agents to be told
-	in.PlainNames, in.PlainOwnNames, in.IDNames = cur.PlainNames, cur.PlainOwnNames, cur.IDNames
+	in.PlainNames, in.PlainOwnNames, in.IDNames, in.ProviderFirst = cur.PlainNames, cur.PlainOwnNames, cur.IDNames, cur.ProviderFirst
 	in.AgentSuffix = cur.AgentSuffix   // and each agent's own (agent-suffix)
 	in.BareModelIDs = cur.BareModelIDs // set on its own (bare-ids)
 	in.BareModelIDsOnly = cur.BareModelIDsOnly
@@ -449,6 +485,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.DesktopIsolatedClaudeChosen = cur.DesktopIsolatedClaudeChosen
 	// and the Get started card put away, from the card itself
 	in.GuideHidden = cur.GuideHidden
+	// and the tray panel's newest artifacts hidden, from the section itself
+	in.PanelArtHidden = cur.PanelArtHidden
 
 	in.CodexTitles = cur.CodexTitles             // set on its own (codex-titles)
 	in.CodexDescriptions = cur.CodexDescriptions // set on its own (codex-descriptions)
@@ -520,6 +558,12 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 		if gateway.DrawerMissingOf(v) != "" {
 			return in, fmt.Errorf("no model %s to generate images", v)
 		}
+	}
+	if v := strings.TrimSpace(in.SpeechToText); v != "" && v != "off" && v != cur.SpeechToText && gateway.AudioMissingOf(catalog.ServesTranscription, v) != "" {
+		return in, fmt.Errorf("no model %s to turn speech into text", v)
+	}
+	if v := strings.TrimSpace(in.TextToSpeech); v != "" && v != "off" && v != cur.TextToSpeech && gateway.AudioMissingOf(catalog.ServesSpeech, v) != "" {
+		return in, fmt.Errorf("no model %s to read text aloud", v)
 	}
 	if v := strings.TrimSpace(in.VideoGen); v != "" && v != cur.VideoGen && gateway.VideomakerMissingOf(v) != "" {
 		return in, fmt.Errorf("no model %s to make videos", v)

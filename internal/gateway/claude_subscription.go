@@ -375,11 +375,14 @@ type subscriptionRun struct {
 	// as it, held to its key's models, accounts and limits, never as the
 	// run's own MCP call from this computer, which carries no key.
 	// Under mu.
-	advice     func(ctx context.Context, q *Request, said []Part, c Part, n int) (Part, Event)
-	adviceReq  *Request
-	asker      access.Identity
-	adviceSaid []string
-	advised    int
+	advice    func(ctx context.Context, q *Request, said []Part, c Part, n int) (Part, Event)
+	adviceReq *Request
+	asker     access.Identity
+	// askerSession is that request's session, which its advisor calls
+	// are recorded in (adviseForKey)
+	askerSession adviseFor
+	adviceSaid   []string
+	advised      int
 	// answerName is the interactive mode's answer tool for a request with
 	// a JSON schema (claude_tui_schema.go), its calls checked against
 	// answerSchema, and answerArgs the input of the one that fit, until the
@@ -625,8 +628,10 @@ func clientNamedWorkDir(req *Request) string {
 // working directory: /x", alone on its line or inside a longer one) is no
 // caller's word. Only the forms a caller states in a turn are read there
 // (Codex's <environment_context> is one of the user's, OpenCode's <env> a
-// later message), and a line quoted from Claude Code's own words — its
-// instructions or a --bare run's "CWD:" — is never one of them.
+// later message, Claude Code's environment as a <system-reminder> text of
+// its own, claudeEnvReminder), and a line quoted from Claude Code's own
+// words — its instructions or a --bare run's "CWD:" — is never one of
+// them.
 //
 // Of the texts that name a folder, the first goes: the one the
 // conversation started in (in that text, its last line). A caller that
@@ -679,12 +684,42 @@ func clientNamedWorkPlace(req *Request) (dir string, inTurns bool) {
 			continue
 		}
 		for _, p := range m.Parts {
-			if p.Kind == Text {
-				look(p.Text, true, clientTurnWorkDir)
+			if p.Kind != Text {
+				continue
 			}
+			if env, ok := claudeEnvReminder(p.Text); ok {
+				look(env, true, clientSaidWorkDir)
+				continue
+			}
+			look(p.Text, true, clientTurnWorkDir)
 		}
 	}
 	return dir, inTurns
+}
+
+// claudeEnvReminder is the environment a client Claude Code gives in a
+// user turn, as a text of its own: "<system-reminder>\n# Environment\nYou
+// have been invoked in the following environment: \n - Primary working
+// directory: /x …</system-reminder>" (2.1.336 to a server it sends no
+// {role: "system"} message, captured), or "# Environment update" when its
+// folder moved. Unread, a Claude Code client on this computer had its run
+// work in magpie's own folder and told nothing more, its model given two
+// working directories, the client's and the run's, and a client on
+// another computer was told the environment "given elsewhere" is not its
+// tools', which both were (kitty123152 on X). Only a whole text that is
+// Claude Code's reminder of its environment is read: a line a user quotes
+// is still no caller's word.
+func claudeEnvReminder(text string) (string, bool) {
+	t := strings.TrimSpace(text)
+	body, ok := strings.CutPrefix(t, "<system-reminder>")
+	if !ok || !strings.HasSuffix(body, "</system-reminder>") {
+		return "", false
+	}
+	body = strings.TrimSpace(strings.TrimSuffix(body, "</system-reminder>"))
+	if !strings.HasPrefix(body, "# Environment\n") && !strings.HasPrefix(body, "# Environment update\n") {
+		return "", false
+	}
+	return body, true
 }
 
 // clientSaidWorkDir is where the caller itself says its working directory
@@ -2751,14 +2786,11 @@ func (r *subscriptionRun) ended(req *Request, said, stop string, ok bool) {
 		r.convPrev = keys[n-2]
 	}
 	r.bridge.mu.Unlock()
-	if why, over := r.oversized(2); over {
-		r.bridge.letGoOversized(r, key, conv, why)
-		return
-	}
 	if !r.bridge.keepIdle(r, key, conv) {
 		return // it ended during its reply (#1667)
 	}
 	r.endIn(idleLongest)
+	r.sizeUp(2, func(why string) { r.bridge.letGoOversized(r, key, why) })
 }
 
 // keepIdle leaves run waiting for the turn after the conversation key
@@ -4193,11 +4225,18 @@ func (r *subscriptionRun) park() {
 		// its turn was sent again: its client may have given up on it
 		r.endIn(parkLongest)
 	}
-	if why, over := r.oversized(3); over {
+	r.sizeUp(3, func(why string) {
+		// let go only where it waits still: results that came meanwhile
+		// have it under way again, and it is read once that turn is over
+		r.mu.Lock()
+		still := !r.closed && r.parkedAt.Equal(now)
+		r.mu.Unlock()
+		if !still {
+			return
+		}
 		log.Printf("claude: Claude Code pid %d (%s) is let go while it waits on tool calls: %s; their results go to a new one told the whole conversation", r.pid(), r.model, why)
 		r.abortFor(why)
-		return
-	}
+	})
 	b := r.bridge
 	if b == nil {
 		return
@@ -4778,6 +4817,7 @@ func (r *subscriptionRun) adviseOn(ctx context.Context, req *Request, advice fun
 	defer r.mu.Unlock()
 	r.advice, r.adviceReq, r.advised, r.adviceSaid = nil, nil, 0, nil
 	r.asker = access.Caller(ctx)
+	r.askerSession, _ = ctx.Value(adviseForKey{}).(adviseFor)
 	if req.Advisor != "" {
 		r.advice, r.adviceReq = advice, req
 	}
@@ -5840,7 +5880,8 @@ func renderClaudePromptAt(req *Request, split int) ([]map[string]any, error) {
 	var text strings.Builder
 	// a lean run has them as its system prompt (leanSystem), an appending
 	// one after Claude Code's (appendsPrompt)
-	if !req.leanPrompt && !req.appendPrompt && (req.System != "" || req.ToolChoice == "required" || strings.HasPrefix(req.ToolChoice, "name:") || envNote(req) != "") {
+	callerSaid := callerContext(req.Messages)
+	if !req.leanPrompt && !req.appendPrompt && (req.System != "" || callerSaid != "" || req.ToolChoice == "required" || strings.HasPrefix(req.ToolChoice, "name:") || envNote(req) != "") {
 		text.WriteString("<external_system_instructions>\n")
 		system := withoutBillingHeader(req.System)
 		pos := 0
@@ -5859,6 +5900,15 @@ func renderClaudePromptAt(req *Request, split int) ([]map[string]any, error) {
 			}
 		}
 		text.WriteString(system[pos:])
+		if callerSaid != "" {
+			// the caller's context (callerContext), after its instructions
+			if strings.TrimSpace(system) != "" {
+				trimmed := strings.TrimRight(text.String(), "\n")
+				text.Reset()
+				text.WriteString(trimmed + "\n\n")
+			}
+			text.WriteString(callerSaid)
+		}
 		text.WriteString(envNote(req))
 		text.WriteString(toolChoiceAsk(req))
 		text.WriteString("\n</external_system_instructions>\n\n")
@@ -5896,6 +5946,15 @@ func renderClaudePromptAt(req *Request, split int) ([]map[string]any, error) {
 	if split == 0 {
 		chunked = len(req.Messages) - 1
 	}
+	// Messages with no reply among them (a new conversation's first turn:
+	// the user's message, with Claude Code's own context and environment
+	// beside it) go as they are, as Claude Code sends that turn itself
+	// and as renderClaudeTurn tells a turn with no reply in it. Labeled,
+	// a lone "你好" went out as "Human: 你好", a user message that writes
+	// the transcript's own turn markers, which Claude Code never sends
+	// (kitty123152 on X: Opus 5.5 fell back to Opus 5 on that turn alone).
+	labeled := split > 0 || hasReply(req.Messages)
+	moved := movedParts(req.Messages)
 	for i, m := range req.Messages {
 		if split > 0 && i == 0 {
 			text.WriteString(historyOpen)
@@ -5903,13 +5962,30 @@ func renderClaudePromptAt(req *Request, split int) ([]map[string]any, error) {
 		if split > 0 && i == split {
 			text.WriteString(currentTurnOpen(req.Messages, split))
 		}
-		label := "Human"
-		if m.Role == "assistant" {
-			label = "Assistant"
+		parts := m.Parts
+		if moved[i] != nil {
+			// the caller's context goes with its instructions
+			// (callerContext), never as the human's words
+			parts = nil
+			for j, p := range m.Parts {
+				if !moved[i][j] {
+					parts = append(parts, p)
+				} else if p.cache != "" && req.clientCache != nil {
+					req.clientCache.droppedMessages++
+				}
+			}
 		}
-		text.WriteString(label + ": ")
-		blocks = renderCachedParts(blocks, &text, m.Parts, offered, req.clientCache != nil)
-		text.WriteString("\n\n")
+		if len(parts) > 0 {
+			if labeled {
+				label := "Human"
+				if m.Role == "assistant" {
+					label = "Assistant"
+				}
+				text.WriteString(label + ": ")
+			}
+			blocks = renderCachedParts(blocks, &text, systemAsReminder(m.Role, parts), offered, req.clientCache != nil)
+			text.WriteString("\n\n")
+		}
 		if i+1 <= chunked && (i+1)%historyChunk == 0 {
 			blocks = append(blocks, map[string]any{"type": "text", "text": text.String()})
 			text.Reset()
@@ -5981,7 +6057,8 @@ const envUnknownNote = "\n\nThe environment given elsewhere in this conversation
 
 // envTurnsNote is envElsewhereNote, in either mode, for a caller whose
 // environment is in its messages, not its instructions (Claude Code
-// 2.1.296 and later, req.envInTurns), dir the working directory it names.
+// 2.1.296 and later, as a {role: "system"} message or a <system-reminder>
+// in the user's turn, req.envInTurns), dir the working directory it names.
 // envElsewhereNote pointed the model at instructions that describe no
 // environment. d77da5bff then said the last environment given is the
 // caller's, taking the run's own to come first; but the run's Claude Code
@@ -6037,7 +6114,84 @@ func toolChoiceAsk(req *Request) string {
 // the mark.
 func appendsPrompt(req *Request, binary claudeCLI) bool {
 	return !req.leanPrompt && req.clientCache == nil &&
-		withoutBillingHeader(req.System)+envNote(req)+toolChoiceAsk(req) != "" && claudePrintWhy(req, binary) == ""
+		withoutBillingHeader(req.System)+callerContext(req.Messages)+envNote(req)+toolChoiceAsk(req) != "" && claudePrintWhy(req, binary) == ""
+}
+
+// callerContext is the context a client gives as its own before the
+// conversation's first reply (contextBeforeReply), joined: Claude Code
+// 2.1.296 and later send their environment, model, tools, agents, skills
+// and auto mode's rules as a {role: "system"} message after the user's
+// first, or (2.1.336 to a server, claudeEnvReminder) as a <system-reminder>
+// text of its own in that turn. A run goes on with the caller's
+// instructions (leanSystem, an appended file, or the instructions' block
+// of a run's first message), never in the human's words: typed into the
+// run as one text with the user's "你好", 10,836 characters of system
+// context ("You are powered by the model named …", auto mode's rules)
+// went to Anthropic as the human claiming to be the system, beside the
+// run's own environment, which the official client never sends
+// (kitty123152 on X: Opus 5.5 fell back to Opus 5 on every new
+// conversation's 你好). The same messages stand at the head of every
+// later request of the conversation, so every run of it has the same
+// instructions.
+func callerContext(msgs []Message) string {
+	var said []string
+	contextBeforeReply(msgs, func(_, _ int, text string) { said = append(said, text) })
+	return strings.Join(said, "\n\n")
+}
+
+// contextBeforeReply calls each with the message and part index and the
+// text of each part callerContext moves into the run's instructions: a
+// system or developer message's text, and a user text that is wholly
+// Claude Code's environment reminder (its body, without the tags), up to
+// the first reply, call or result.
+func contextBeforeReply(msgs []Message, each func(i, j int, text string)) {
+	for i, m := range msgs {
+		if m.Role == "assistant" || slices.ContainsFunc(m.Parts, func(p Part) bool {
+			return p.Kind == ToolCall || p.Kind == ToolResult || p.Kind == Thinking
+		}) {
+			return
+		}
+		for j, p := range m.Parts {
+			if p.Kind != Text {
+				continue
+			}
+			if m.Role == "system" || m.Role == "developer" {
+				if t := strings.TrimSpace(p.Text); t != "" {
+					each(i, j, t)
+				}
+				continue
+			}
+			if env, ok := claudeEnvReminder(p.Text); ok {
+				each(i, j, env)
+			}
+		}
+	}
+}
+
+// movedParts is which parts of msgs callerContext has, by message index.
+func movedParts(msgs []Message) map[int]map[int]bool {
+	var moved map[int]map[int]bool
+	contextBeforeReply(msgs, func(i, j int, _ string) {
+		if moved == nil {
+			moved = map[int]map[int]bool{}
+		}
+		if moved[i] == nil {
+			moved[i] = map[int]bool{}
+		}
+		moved[i][j] = true
+	})
+	return moved
+}
+
+// withContext is system with the caller's context after it.
+func withContext(system string, msgs []Message) string {
+	if c := callerContext(msgs); c != "" {
+		if strings.TrimSpace(system) != "" {
+			return strings.TrimRight(system, "\n") + "\n\n" + c
+		}
+		return c
+	}
+	return system
 }
 
 // leanSystem is a lean run's system prompt (ClaudeLeanPrompt): the
@@ -6047,7 +6201,7 @@ func appendsPrompt(req *Request, binary claudeCLI) bool {
 // still puts its billing line and its
 // identity line before it, and marks it for the cache itself.
 func leanSystem(req *Request) string {
-	return strings.TrimSpace(withoutBillingHeader(req.System) + envNote(req) + toolChoiceAsk(req))
+	return strings.TrimSpace(withContext(withoutBillingHeader(req.System), req.Messages) + envNote(req) + toolChoiceAsk(req))
 }
 
 // historyChunk is how many messages of the history renderClaudePrompt puts
@@ -6349,7 +6503,7 @@ func renderClaudeTurn(msgs []Message, tools []Tool) []map[string]any {
 			}
 			text.WriteString(label + ": ")
 		}
-		blocks = renderParts(blocks, &text, m.Parts, offered)
+		blocks = renderParts(blocks, &text, systemAsReminder(m.Role, m.Parts), offered)
 	}
 	if countImages(msgs) > 0 {
 		text.WriteString("\n\n" + imageNotesNote)
@@ -6358,6 +6512,25 @@ func renderClaudeTurn(msgs []Message, tools []Tool) []map[string]any {
 		text.WriteString("\n\n" + pastCallsNote)
 	}
 	return closeBlocks(blocks, &text)
+}
+
+// systemAsReminder is a system or developer message's parts as the run is
+// told them in a turn, after the conversation's first reply (before it they
+// go with the caller's instructions, callerContext): each text in a
+// <system-reminder>, as Claude Code puts its own context in a user turn
+// and as a translated request has them after a reply (responseInstructions).
+// Typed bare, the client's context read as the human's own words.
+func systemAsReminder(role string, parts []Part) []Part {
+	if role != "system" && role != "developer" {
+		return parts
+	}
+	out := slices.Clone(parts)
+	for i, p := range out {
+		if t := strings.TrimSpace(p.Text); p.Kind == Text && t != "" && !strings.HasPrefix(t, "<system-reminder>") {
+			out[i].Text = "<system-reminder>\n" + t + "\n</system-reminder>"
+		}
+	}
+	return out
 }
 
 // renderParts writes the parts as text, a call of one of the offered tools
@@ -7156,13 +7329,13 @@ func (b *subscriptionBridge) mcpCall(w http.ResponseWriter, r *http.Request) {
 	if advice != nil && call.Name == advisorTool {
 		run.mu.Lock()
 		run.advised++
-		q, n, who := run.adviceReq, run.advised, run.asker
+		q, n, who, in := run.adviceReq, run.advised, run.asker, run.askerSession
 		said := []Part{{Kind: Text, Text: strings.Join(run.adviceSaid, "")}}
 		run.mu.Unlock()
 		// within the minute its MCP client waits for a call; asked as the
 		// client's request, held to its key, not as this call from the
 		// run's own Claude Code, which carries none
-		ctx, cancel := context.WithTimeout(access.WithIdentity(r.Context(), who), 55*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithValue(access.WithIdentity(r.Context(), who), adviseForKey{}, in), 55*time.Second)
 		defer cancel()
 		res, ev := advice(ctx, q, said, Part{Kind: ToolCall, ID: call.ToolCallID, Name: advisorTool}, n)
 		run.emit(ev)
@@ -8232,7 +8405,7 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 			run.mu.Lock()
 			run.allowed = allowedTools(req)
 			run.mu.Unlock()
-			run.adviseOn(r.Context(), req, s.adviceRound)
+			run.adviseOn(withAdviseFor(r.Context(), r.Header), req, s.adviceRound)
 			events, err = run.continueWith(withTaskNotices(withSkillBodies(results, req.Messages), req.Messages), saidWithResults(req.Messages), more)
 		}
 		if err != nil {
@@ -8282,7 +8455,7 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 		if err == nil {
 			// a run resumed is told this request's too
 			req.runTold(run)
-			run.adviseOn(r.Context(), req, s.adviceRound)
+			run.adviseOn(withAdviseFor(r.Context(), r.Header), req, s.adviceRound)
 			if name == "Claude Code" {
 				s.subscription.supersede(req, run)
 			}

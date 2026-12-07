@@ -399,7 +399,7 @@ let listWait = 20 * 1000
 // watchHeavy says once when this host holds more than heavy.mb MiB, a
 // full collection run first so garbage not yet collected doesn't count:
 // magpie then starts a new host for the calls to come and stops this one
-// once its own are answered (host.go's heavyMB and recycle). It checks
+// once its own are answered (host.go's heavyBound and recycle). It checks
 // every heavy.everyMillis, from heavy.afterMillis after the host started.
 function watchHeavy(heavy) {
   const mb = Number(heavy?.mb)
@@ -657,10 +657,11 @@ function said(res, url) {
 }
 
 async function hop(input, init) {
-  if (init && "proxy" in init) return bunFetch(input, init).catch((e) => throwTLS(e, input))
+  const read = (res) => bodySaid(res, input)
+  if (init && "proxy" in init) return bunFetch(input, init).then(read, (e) => throwTLS(e, input))
   const p = await proxyFor(input)
-  if (!p) return bunFetch(input, init).catch((e) => throwTLS(e, input))
-  return bunFetch(input, { ...init, proxy: p }).catch(async (e) => {
+  if (!p) return bunFetch(input, init).then(read, (e) => throwTLS(e, input))
+  return bunFetch(input, { ...init, proxy: p }).then(read, async (e) => {
     if (e?.name === "AbortError" || init?.signal?.aborted) throw e
     const why = await proxyRefuses(p, input)
     if (why) throw Object.assign(new Error(`proxyconnect tcp: ${why}`), { code: e?.code, cause: e })
@@ -707,16 +708,51 @@ const closedCodes = new Set(["ECONNRESET", "ConnectionClosed"])
 // advises the plugin's code, not the user, and was all a model test said
 // (L_8ang on X). Its code and first sentence stay, which the gateway and
 // magpie's other readers match (linkBroke, unanswered); what follows " — "
-// the GUI says in the reader's language (HINTS).
-function closedSaid(e, input) {
+// the GUI says in the reader's language (HINTS). partway: the reply had
+// begun, and its body was cut (bodySaid).
+function closedSaid(e, input, partway = false) {
   if (!e || !closedCodes.has(e.code) || typeof e.message !== "string" || e.message.includes(" — ")) return e
   const h = hostOf(input)?.host
   if (!h) return e
   const said = e.message.replace(/\.? *For more information, pass `verbose: true` in the second argument to fetch\(\)\.?$/, "")
   try {
-    e.message = `${said} — ${h} or something on the way there (a proxy, VPN or firewall) closed the connection before it answered`
+    e.message = `${said} — ${h} or something on the way there (a proxy, VPN or firewall) closed the connection ${partway ? "partway through its reply" : "before it answered"}`
   } catch {}
   return e
+}
+
+// The reads of a reply's body, each of which Bun fails with the same
+// words as a fetch when the connection closes partway through the body.
+const BODY_READS = ["text", "json", "arrayBuffer", "bytes", "blob", "formData"]
+
+// bodySaid is res, its body's reads (and its clones') saying whose
+// connection closed when it closed partway through the reply
+// (closedSaid). A usage read that got its head and lost its body said
+// only Bun's words, "ECONNRESET: The socket connection was closed
+// unexpectedly. For more information, pass `verbose: true` …", on the
+// card, and read like the vendor refusing the account (ljq906416 on X,
+// WorkBuddy). A stream read off res.body is left as it is.
+function bodySaid(res, input) {
+  if (!(res instanceof Response)) return res
+  const own = (k, fn) => {
+    try {
+      Object.defineProperty(res, k, { value: fn, configurable: true, writable: true })
+    } catch {}
+  }
+  for (const k of BODY_READS) {
+    const read = res[k]
+    if (typeof read !== "function") continue
+    own(k, function (...args) {
+      return read.apply(this, args).catch((e) => {
+        throw closedSaid(e, input, true)
+      })
+    })
+  }
+  const clone = res.clone
+  if (typeof clone === "function") own("clone", function () {
+    return bodySaid(clone.call(this), input)
+  })
+  return res
 }
 
 // proxyRefuses is why the proxy p won't carry a request to input, "" when
@@ -792,13 +828,14 @@ function asked(input, init) {
 
 // MAGPIE_ONLY are the headers magpie tells a plugin's fetch where the agent
 // that asked works (WorkDirHeader and WorkGitHeader in internal/provider),
-// that a queue needn't be waited out (FallbackHeader), and the session and
-// subagent the agent named (SessionToPluginHeader, SubagentToPluginHeader)
-// and the effort asked of a model with variants (EffortHeader), and the
-// agent the request came from (CallerAgentHeader and the two beside it):
-// for the plugin to read, never for its vendor, so a plugin that sends on
-// the headers it was given sends them nowhere.
-const MAGPIE_ONLY = ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via"]
+// that a queue needn't be waited out (FallbackHeader), the session,
+// subagent and parent subagent the agent named (SessionToPluginHeader,
+// SubagentToPluginHeader, ParentSubagentToPluginHeader), the effort asked
+// of a model with variants (EffortHeader), and the agent the request came
+// from (CallerAgentHeader and the two beside it): for the plugin to read,
+// never for its vendor, so a plugin that sends on the headers it was given
+// sends them nowhere.
+const MAGPIE_ONLY = ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-parent-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via"]
 
 function unsaid(input, init) {
   if (input instanceof Request && MAGPIE_ONLY.some((k) => input.headers.has(k))) {
@@ -1401,29 +1438,73 @@ function renamedBy(now, was) {
 // replaces that one's and goes. It gives where it is kept. An account
 // named another way before keeps its account id, which the user's name
 // for it, its proxy and gateway keys are kept by.
-async function settle(provider, key) {
+//
+// A plugin that knows its vendor's own id for an account says which two
+// sign-ins are one account (magpie's own hook, which OpenCode ignores):
+//   auth.same(a, b) → true (one account), false (two), or undefined (the
+//     rules above decide), a and b sign-ins as plugin-auth.json keeps them.
+// An account its vendor names by something the person can change
+// (WorkBuddy's nickname, which then names it by phone no more) was added
+// again by its next sign-in under its new name, and the row the user
+// signed in to again still said to sign in again (Yanzhongixuy on X). One
+// the plugin says is the same keeps its account id, as a renamed one does,
+// and other accounts it says are the same one (added twice before this)
+// go with it: one account is one row.
+//
+// again is the account the sign-in was started for ("Sign in again" on its
+// row): of the accounts this one is, it is the one kept. A sign-in that
+// lands on another account never goes over it.
+async function settle(provider, key, again = "") {
+  const sameHook = auths().get(provider)?.auth?.same
+  const same = (a, b) => {
+    if (typeof sameHook !== "function") return undefined
+    try {
+      const r = sameHook(a, b)
+      return typeof r === "boolean" ? r : undefined
+    } catch {
+      return undefined
+    }
+  }
+  let gone = []
   const k = await changeAuth((all) => {
+    gone = []
     const now = all[key]
     if (!now) return false
     const who = whoOf(now)
     const secret = secretOf(now)
-    for (const k of accountsOf(all, provider)) {
-      if (k === key) continue
+    const keys = accountsOf(all, provider).filter((k) => k !== key)
+    if (again && keys.includes(again)) keys.sort((a, b) => (a === again ? -1 : b === again ? 1 : 0))
+    let into = ""
+    for (const k of keys) {
       const was = all[k]
+      const told = same(now, was)
+      if (into) {
+        // added twice before: the plugin says it is this account too
+        if (told === true) {
+          delete all[k]
+          gone.push(k)
+        }
+        continue
+      }
       const other = uidOf(now) && uidOf(was) && uidOf(now) !== uidOf(was)
       const renamed = renamedBy(now, was)
-      if ((who && whoOf(was) === who && !other) || renamed || (!who && !whoOf(was) && secret && secretOf(was) === secret)) {
-        all[k] = renamed && typeof was.accountId === "string" && was.accountId ? { ...now, accountId: was.accountId } : now
-        delete all[key]
-        return k
-      }
+      const match = told ?? ((who && whoOf(was) === who && !other) || renamed || (!who && !whoOf(was) && secret && secretOf(was) === secret))
+      if (!match) continue
+      const keepName = (renamed || told === true) && typeof was.accountId === "string" && was.accountId
+      all[k] = keepName ? { ...now, accountId: was.accountId } : now
+      delete all[key]
+      into = k
     }
-    return false
+    return into || false
   })
   if (k) {
     forgetAccount(k)
     forgetAccount(key)
     send({ event: "auth", provider, account: k })
+    for (const g of gone) {
+      forgetAccount(g)
+      send({ event: "auth", provider, account: g })
+    }
     return k
   }
   return key
@@ -2099,6 +2180,12 @@ async function runTool({ spec, name, args, ms, agent }) {
 // through ctx.getAuth(), renewed first if due (the wait counts within the
 // search's time). A refusal rests the account for search only, never for
 // its models.
+//
+// An entry may also read a page by its URL: read({url, key, base}, ctx),
+// with the same key or account, giving its text or {title?, url?, text}.
+// The user picks it in Settings › Web search's Read pages with; web_fetch
+// and the chat page's read_url then go to it first, magpie's own fetch
+// after it when it fails.
 
 const SEARCH_ID = /^[a-z0-9][a-z0-9-]{0,31}$/
 
@@ -2125,6 +2212,7 @@ function searchList(spec) {
       ...(def.keyOptional === true ? { keyOptional: true } : {}),
       ...(def.url === true ? { needURL: true } : {}),
       ...(searchAuthOf(spec, def) ? { auth: def.auth } : {}),
+      ...(typeof def.read === "function" ? { reads: true } : {}),
     })
   }
   return out
@@ -2137,15 +2225,20 @@ function searchAuthOf(spec, def) {
   return typeof def.auth === "string" && def.auth && signsIn(spec).includes(def.auth) ? def.auth : ""
 }
 
-async function runSearch({ spec, id, query, count, key, url, ms, account, proxy }) {
+// searchHook runs hook, one of a search entry's (its execute, or its
+// read), within ms: as the account Go chose when the entry signs in, and
+// that one only. What it gives back is {out}; a throw with a numeric status
+// is the API refusing the key, given back as {refused}.
+async function searchHook({ spec, id, ms, account, proxy }, hook) {
   const def = searchesOf(spec).get(id)
   if (!def) throw new Error(`${spec} has no search API ${id}`)
+  const call = hook(def)
   const abort = AbortSignal.timeout(ms > 0 ? ms : 60_000)
   const late = new Promise((_, reject) => abort.addEventListener("abort", () => reject(new Error("no answer in time")), { once: true }))
   late.catch(() => {})
   const ctx = { directory, worktree: directory, abort }
   const provider = searchAuthOf(spec, def)
-  let run = () => def.execute({ query, count, key: key ?? "", url: url ?? "" }, ctx)
+  let run = () => call(ctx)
   if (provider) {
     // the account magpie chose, and that one only: never the provider's
     // first in its place, nor one of another provider
@@ -2163,23 +2256,51 @@ async function runSearch({ spec, id, query, count, key, url, ms, account, proxy 
         }),
       )
   }
-  let out
   try {
-    out = await Promise.race([Promise.resolve().then(run), late])
+    return { out: await Promise.race([Promise.resolve().then(run), late]) }
   } catch (e) {
     const status = Number(e?.status)
     if (Number.isInteger(status) && status >= 300 && status < 600) {
-      return { status, error: String(e?.message ?? e), retryAfter: e?.retryAfter == null ? "" : String(e.retryAfter) }
+      return { refused: { status, error: String(e?.message ?? e), retryAfter: e?.retryAfter == null ? "" : String(e.retryAfter) } }
     }
     throw e
   }
+}
+
+const searchStr = (v) => (typeof v === "string" ? v : v == null ? "" : String(v))
+
+async function runSearch(p) {
+  const { query, count, key, url } = p
+  const r = await searchHook(p, (def) => (ctx) => def.execute({ query, count, key: key ?? "", url: url ?? "" }, ctx))
+  if (r.refused) return r.refused
+  const out = r.out
   const rs = Array.isArray(out) ? out : Array.isArray(out?.results) ? out.results : null
   if (!rs) throw new Error("the search returned neither a list nor {results}")
-  const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v))
+  const str = searchStr
   return {
     pages: rs.filter((r) => r && typeof r === "object").map((r) => ({
       title: str(r.title), url: str(r.url), text: str(r.text ?? r.content ?? r.snippet), age: str(r.age ?? r.date),
     })),
+  }
+}
+
+// runRead has a search entry read one page (its read hook): read({url,
+// key, base}, ctx), url the page's, base the API's own address (execute's
+// url), giving the page's text, or {title?, url?, text}. magpie checked the
+// URL before (a public address), and cuts the text into parts itself.
+async function runRead(p) {
+  const { page, key, url } = p
+  const r = await searchHook(p, (def) => {
+    if (typeof def.read !== "function") throw new Error(`${p.spec}'s search API ${p.id} reads no page`)
+    return (ctx) => def.read({ url: page, key: key ?? "", base: url ?? "" }, ctx)
+  })
+  if (r.refused) return r.refused
+  const out = r.out
+  if (typeof out === "string") return { page: { title: "", url: page, text: out } }
+  if (!out || typeof out !== "object") throw new Error("the read returned neither text nor {text}")
+  const at = searchStr(out.url)
+  return {
+    page: { title: searchStr(out.title), url: /^https?:\/\//i.test(at) ? at : page, text: searchStr(out.text ?? out.content ?? out.markdown) },
   }
 }
 
@@ -2344,6 +2465,7 @@ async function info(id, key, strict, limit, quiet, signal, refresh) {
     options: { ...(cfg?.options ?? {}) },
     npm: cfg?.npm ?? md?.npm,
     api: cfg?.api ?? md?.api,
+    website: websiteOf(cfg?.website),
     // magpie's own field: the plugin serves a decision API (System One)
     // for this provider, asked at its base /systemone through its fetch
     decide: cfg?.decide === true,
@@ -2355,6 +2477,10 @@ async function info(id, key, strict, limit, quiet, signal, refresh) {
     // deferred tools (defer_loading, tool_reference) on its Anthropic API
     // as Anthropic's does; without it they are sent declared (#7350)
     deferredTools: cfg?.deferredTools === true,
+    // magpie's own field: the provider's upstream wants the agent's
+    // request as the agent sent it (its bytes, path, query and headers),
+    // which magpie then relays without a change of its own
+    passthrough: cfg?.passthrough === true,
     models: {},
   }
   if (md) for (const m of Object.values(md.models ?? {})) out.models[m.id] = fromModelsDev(md, m)
@@ -2440,9 +2566,14 @@ async function info(id, key, strict, limit, quiet, signal, refresh) {
       // says so, handing back a list of its own (Symbol.for("magpie.fellBack")
       // on it: Command Code's Go table, ZCode's models)
       out.fellBack = (next === given.models && l.tried && !l.lastOk) || next?.[Symbol.for("magpie.fellBack")] === true
-      // why, as far as the host saw it: the editor says so rather than
-      // show the plugin's short defaults as if they were the account's
-      if (out.fellBack) out.listError = l.said || "the plugin couldn't get its vendor's list"
+      // why: the plugin's own words when it says them beside the mark
+      // (Symbol.for("magpie.fellBackWhy"): agy-cli's "agy isn't signed
+      // in"), else as far as the host saw it. The editor says so rather
+      // than show the plugin's short defaults as if they were the
+      // account's; the host's guess alone read as a failure while agy was
+      // still answering (DistantGuy on Discord).
+      const why = next?.[Symbol.for("magpie.fellBackWhy")]
+      if (out.fellBack) out.listError = (typeof why === "string" && why.trim()) || l.said || "the plugin couldn't get its vendor's list"
       out.models = Object.fromEntries(Object.entries(next ?? {}).map(([k, m]) => [k, hooked({ ...m, id: k, providerID: id })]))
       refusedLists.delete(k)
       listErrorsSaid.delete(`${h.spec}\n${id}\n${k}`)
@@ -2748,6 +2879,18 @@ function iconOf(a) {
   return ok(readJSON(path.join(dir, "package.json"))?.magpie?.icon)
 }
 
+// websiteOf is the provider's site a plugin gives magpie to show on its card.
+// Only an absolute https URL is carried to the GUI.
+function websiteOf(v) {
+  const s = typeof v === "string" ? v.trim() : ""
+  try {
+    const u = new URL(s)
+    return u.protocol === "https:" && u.hostname ? u.href : ""
+  } catch {
+    return ""
+  }
+}
+
 // concurrencyOf is how many requests the plugin says each of its accounts
 // takes at once, magpie's own field: the auth hook's maxConcurrency, else
 // package.json's magpie.maxConcurrency. A whole number over 0, else none
@@ -2879,6 +3022,7 @@ function rowOf(id, a, keys, stored, p, own) {
     name: p.name,
     npm: p.npm ?? "",
     api: p.api ?? "",
+    website: p.website ?? "",
     methods: methods(a.auth),
     single: a.auth.single === true,
     // its accounts can be brought in from a file (auth.import), and which
@@ -2904,6 +3048,7 @@ function rowOf(id, a, keys, stored, p, own) {
     decide: p.decide === true,
     searches: p.searches === true,
     deferredTools: p.deferredTools === true,
+    passthrough: p.passthrough === true,
     maxConcurrency: concurrencyOf(a),
     maxAccounts: atOnceOf(a),
     signedIn: keys.length > 0,
@@ -3025,8 +3170,10 @@ function validate(provider, index, key, value) {
 
 // save keeps a successful sign-in as OpenCode's CLI does, at key (or, for
 // a sign-in the plugin says is another provider's, a new account of
-// that one). It gives the provider and where the account is kept.
-async function save(provider, key, result, inputs, apiKey, method) {
+// that one). It gives the provider and where the account is kept. again is
+// the account the sign-in was started for, which settle keeps when the
+// sign-in is that account.
+async function save(provider, key, result, inputs, apiKey, method, again = "") {
   const id = result.provider ?? provider
   if (id !== provider) key = freshKey(id)
   if ("refresh" in result) {
@@ -3036,7 +3183,7 @@ async function save(provider, key, result, inputs, apiKey, method) {
     const md = { ...plainAnswers(provider, method, inputs), ...(result.metadata ?? {}) }
     await setAuth(key, { type: "api", key: result.key ?? apiKey, ...(Object.keys(md).length ? { metadata: md } : {}) })
   }
-  return { provider: id, account: await settle(id, key) }
+  return { provider: id, account: await settle(id, key, id === provider ? again : "") }
 }
 
 // plainAnswers are the answers to an "api" method's questions that the
@@ -3054,6 +3201,12 @@ function plainAnswers(provider, method, inputs) {
     if (prompts.some((p) => p?.key === k && p.type === "select")) out[k] = v
   }
   return out
+}
+
+// againOf is the account of provider a sign-in was started for, "" for
+// none.
+function againOf(provider, again) {
+  return typeof again === "string" && again !== "new" && providerOf(again) === provider ? again : ""
 }
 
 // signInKey is where a sign-in goes: the account named, else a new one.
@@ -3075,7 +3228,12 @@ let nextSession = 1
 // callback(code, { signal }), authorize(inputs, { signal }); OpenCode
 // passes none), and whatever the plugin answers after it is dropped,
 // nothing saved.
-async function authorize({ provider, method, inputs, account, proxy }, signal) {
+//
+// again is the account a sign-in is started for from its row ("Sign in
+// again", `magpie plugin login --account`): the sign-in still goes to a new
+// account (account "new"), and settle keeps it there only when it is that
+// account.
+async function authorize({ provider, method, inputs, account, again, proxy }, signal) {
   const m = authOf(provider).methods[method]
   if (!m) throw new Error(`no sign-in method ${method} for ${provider}`)
   if (m.type !== "oauth") throw new Error("not an oauth method")
@@ -3095,7 +3253,7 @@ async function authorize({ provider, method, inputs, account, proxy }, signal) {
   if (a?.type === "failed") return failed(a)
   if (typeof a?.callback !== "function") return { ok: false, error: `${provider}'s sign-in gave nothing to finish it with` }
   const session = String(nextSession++)
-  sessions.set(session, { provider, key, a, inputs, proxy: proxy ?? "" })
+  sessions.set(session, { provider, key, a, inputs, proxy: proxy ?? "", again: againOf(provider, again) })
   // opened (not OpenCode's) is a page the plugin's own CLI opened already:
   // Grok Build's `grok login` opens it on macOS and Windows, and magpie's
   // opening it too showed it twice (andyfmyth on X)
@@ -3129,7 +3287,7 @@ async function callback({ session, code }, signal) {
   if (!r || r.type !== "success") return failed(r)
   const kept = keptAs(r)
   if (!kept) return { ok: false, error: `${s.provider}'s sign-in gave nothing to keep` }
-  return { ok: true, ...(await save(s.provider, s.key, kept, undefined)) }
+  return { ok: true, ...(await save(s.provider, s.key, kept, undefined, undefined, undefined, s.again)) }
 }
 
 // keptAs is an OAuth callback's success r as save keeps it. save keeps an
@@ -3234,21 +3392,22 @@ async function importFiles({ provider, texts, proxy }, signal) {
   return { results }
 }
 
-async function apiKey({ provider, method, inputs, key, account, proxy }, signal) {
+async function apiKey({ provider, method, inputs, key, account, again, proxy }, signal) {
   const m = authOf(provider).methods[method]
   if (!m || m.type !== "api") throw new Error("not an API key method")
   const at = signInKey(provider, account)
+  const to = againOf(provider, again)
   if (typeof m.authorize !== "function") {
     const md = inputs && Object.keys(inputs).length ? { metadata: inputs } : {}
     await setAuth(at, { type: "api", key, ...md })
-    return { ok: true, provider, account: await settle(provider, at) }
+    return { ok: true, provider, account: await settle(provider, at, to) }
   }
   const r = await signingIn(signal, proxy ?? "", provider, at, () => m.authorize(inputs ?? {}, { signal }))
   if (signal?.aborted) throw abortedSignIn()
   if (!r || r.type !== "success") return failed(r)
   // nothing to keep: no key typed, and the plugin's authorize gave none
   if (!("key" in r) && !("refresh" in r) && !key) return { ok: false, error: `${provider}'s sign-in gave no key` }
-  return { ok: true, ...(await save(provider, at, r, inputs, key, method)) }
+  return { ok: true, ...(await save(provider, at, r, inputs, key, method, to)) }
 }
 
 // ---- renewing a sign-in ------------------------------------------------------
@@ -3716,10 +3875,12 @@ async function usageOf(provider, account, signal, printOnly = false, asked = fal
 
 // A usage reading may name the buttons its card shows (magpie's own field,
 // which OpenCode ignores):
-//   actions: [{ id ([a-z0-9_-]{1,40}), label, confirm? (asked before it runs) }]
+//   actions: [{ id ([a-z0-9_-]{1,40}), label, confirm? (asked before it runs),
+//     labels?, confirms? (the same words in the window's other languages,
+//     {"zh": "…", "zh-TW": "…", "ja": "…", "de": "…"}) }]
 // and the plugin runs one when the user clicks it, never on its own:
 //   auth.action(getAuth, provider, { id, signal }) → {
-//     message? (what came of it, shown on the card),
+//     message? (what came of it, shown on the card), messages? (by language),
 //     url? (an https page magpie opens in the browser after the click:
 //       the vendor's own page for what magpie doesn't do, as paying)
 //   }
@@ -3739,7 +3900,8 @@ function actionsOf(provider, key, a, list) {
       const id = typeof x?.id === "string" ? x.id : ""
       const label = typeof x?.label === "string" ? x.label.trim().slice(0, 40) : ""
       if (!ACTION_ID.test(id) || !label || out.some((o) => o.id === id)) continue
-      out.push({ id, label, confirm: typeof x.confirm === "string" ? x.confirm.trim().slice(0, 300) : "" })
+      const labels = inLanguages(x.labels, 40), confirms = inLanguages(x.confirms, 300)
+      out.push({ id, label, confirm: typeof x.confirm === "string" ? x.confirm.trim().slice(0, 300) : "", ...(labels ? { labels } : {}), ...(confirms ? { confirms } : {}) })
     }
   }
   cardActionIDs.set(provider + "\x00" + key, out.map((o) => o.id))
@@ -3765,7 +3927,8 @@ async function actionOf(provider, account, id, signal) {
   try {
     if (typeof r.url === "string" && new URL(r.url).protocol === "https:") url = new URL(r.url).href
   } catch {}
-  return { message: typeof r.message === "string" ? r.message.slice(0, 300) : "", url }
+  const messages = inLanguages(r.messages, 300)
+  return { message: typeof r.message === "string" ? r.message.slice(0, 300) : "", ...(messages ? { messages } : {}), url }
 }
 
 // ---- check-in ----------------------------------------------------------------
@@ -4084,6 +4247,7 @@ const handlers = {
   callback,
   tool: runTool,
   search: runSearch,
+  read: runRead,
   apiKey,
   importFiles,
   cliInstalled,

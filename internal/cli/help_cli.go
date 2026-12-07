@@ -59,6 +59,9 @@ func helpFor(args []string) string {
 	case "provider", "providers":
 		return providerUsage
 	case "agent", "agents":
+		if len(args) > 1 && args[1] == "uninstall" {
+			return agentUninstallUsage
+		}
 		if cmd == "agent" || len(args) > 1 && args[1] == "config" {
 			return agentConfigUsage
 		}
@@ -104,6 +107,8 @@ func helpFor(args []string) string {
 		return s3Usage
 	case "github":
 		return githubUsage
+	case "azure":
+		return azureUsage
 	case "claude-code":
 		return claudeCodeUsage
 	case "settings":

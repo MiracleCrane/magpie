@@ -138,7 +138,8 @@ func buildVia(agent, prefix string) []Option {
 	// requests go to the first in magpie's order: another one when that
 	// one is paused, or when the agent is kept signed in to an account
 	// that isn't first (#1957, parkavenue9639: every codex/gpt-* read
-	// "A · via magpie" while each went to B). Asked once a provider.
+	// "A · via magpie" while each went to B). Asked once a provider. The
+	// note names it as the user named it (AccountShown).
 	firsts := map[string]string{}
 	firstUser := func(p provider.Provider) string {
 		a := p.Account
@@ -163,7 +164,7 @@ func buildVia(agent, prefix string) []Option {
 		}
 		note := e.Provider.Name + " · via magpie"
 		if a := e.Provider.Account; a != nil {
-			note = firstUser(*e.Provider) + " · via magpie"
+			note = e.Provider.AccountShown(firstUser(*e.Provider)) + " · via magpie"
 		}
 		o := Option{Value: prefix + e.ID, Label: e.Name, Note: note,
 			Icon: e.Provider.Icon, Group: e.Provider.Name, Ref: e.ID, Free: e.Free, Rate: e.Rate, RateWas: e.RateWas, Tag: e.Tag, Context: e.Context, own: own[e.Provider.ID],
@@ -409,6 +410,13 @@ func buildModels(agent string) []catalog.Model {
 	}
 	// the models Codex's accounts offer Ultrafast on, read once a list
 	ultra := sync.OnceValue(provider.UltraModels)
+	// dsh's picker heads its models by route, so with Provider before
+	// model names it gets a route per provider (dshRouteOf)
+	headed := (agent == "dsh" || agent == dsbotID) && provider.SuffixModeFor(agent) == provider.SuffixFirst
+	// one heading per name the prefix says: a vendor added twice, by its
+	// OpenAI-compatible URL and by its Anthropic one, under one name, is
+	// one heading, keyed by the first of them (Kanade_01022 on X)
+	headingKey := map[string]string{}
 	for i, e := range shown {
 		efforts := e.Efforts
 		if agent == "codex" {
@@ -421,6 +429,17 @@ func buildModels(agent string) []catalog.Model {
 		inputs, outputs := e.Modalities()
 		m := catalog.Model{ID: e.ID, Name: labels[i], Provider: firstOf(e.Provider.Catalogs()), Efforts: efforts, Images: e.Images || seen, ImageInput: e.ImageInput, InputModalities: inputs, OutputModalities: outputs, Context: e.Context, Output: e.Output, OutputSet: e.OutputSet, AgentsV2: e.AgentsV2, Reasoning: e.Thinks(),
 			AlwaysThinks: e.AlwaysThinks, DynamicTools: e.DynamicTools, DefaultEffort: e.DefaultEffort}
+		if headed {
+			m.Heading = dshGroupsHeading
+			if e.Group == "" && e.Provider != nil {
+				m.Heading = cmp.Or(e.Provider.Name, e.Provider.ID)
+				name := strings.ToLower(strings.TrimSpace(m.Heading))
+				if _, ok := headingKey[name]; !ok {
+					headingKey[name] = e.Provider.ID
+				}
+				m.HeadingKey = headingKey[name]
+			}
+		}
 		if e.Group == "" {
 			m.ImageCountBudget = e.Provider.ImageCapOf(e.Provider.ListedModelID(e.Model))
 		} else {

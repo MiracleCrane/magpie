@@ -16,7 +16,6 @@ import (
 
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
-	"github.com/yetone/magpie/internal/settings"
 )
 
 // movedCards are the names and icons the built-ins' usage cards have,
@@ -74,7 +73,7 @@ func pluginCard(pp plugin.Provider) (string, string) {
 // pluginUsageLogins are the accounts of pp whose allowance can be asked:
 // none of an Antigravity provider's (usageWithheld).
 func pluginUsageLogins(pp plugin.Provider) []Login {
-	if UsageWithheld(pp.ID) {
+	if usageWithheld[pp.ID] {
 		return nil
 	}
 	return pluginAskableLogins(pp)
@@ -91,32 +90,20 @@ func pluginAskableLogins(pp plugin.Provider) []Login {
 // usageWithheld are the plugin providers whose allowance magpie doesn't
 // ask for: those that act only when asked (askedOnly), Antigravity's.
 // Reading it is agy's /usage per account, about a dozen calls to Google,
-// asked again every few minutes, and in agy-cli's case through
-// `agy -p`, the one way of running agy that Google can tell apart from its
-// own TUI; developers said it puts the account at risk (xuanwo on X). T3
-// Code, which runs agy as agy-cli does (agy acp), asks Google nothing of
-// its own either. No card, account row, routing or warm-up reads it on its
-// own. "Switch agy's account automatically", which the user turns on, reads
-// the account agy is on (agySwitchReading), and a refresh of agy-cli's
-// card or account row reads it once (agy_asked.go).
+// asked again every few minutes, and in agy-cli's case before agy 1.5.22
+// through `agy -p`, the one way of running agy that Google can tell apart
+// from its own TUI; developers said it puts the account at risk (xuanwo on
+// X). No account row, routing or warm-up reads it on its own. "Switch
+// agy's account automatically", which the user turns on, reads the account
+// agy is on (agySwitchReading), a refresh of agy-cli's card or account row
+// reads it once (agy_asked.go), and where agy has its own read-only
+// `agy usage` (1.5.22), agy-cli's card reads the account agy is on every
+// ten minutes (agy_auto_read.go).
 var usageWithheld = askedOnly
 
 // UsageWithheld says magpie asks plugin provider id for no account's
 // usage (usageWithheld), so the editor says so in place of a reading.
-func UsageWithheld(id string) bool {
-	if id == agyCLIID && settings.Shared().AgyQuotaCards {
-		return false
-	}
-	return usageWithheld[id]
-}
-
-// InvalidateAgyQuotaCards lets the next normal display read see a changed opt-in.
-func InvalidateAgyQuotaCards() {
-	c := &subscriptionUsageCache
-	c.Lock()
-	c.at = time.Time{}
-	c.Unlock()
-}
+func UsageWithheld(id string) bool { return usageWithheld[id] }
 
 // UsageWithheldCard is the name a usageWithheld provider's usage card had,
 // by the card's provider id (PluginID): the menu bar keeps a card ticked
@@ -146,8 +133,10 @@ func UsageUnread(agent string) string {
 		why := "usage not read: asking Google for it every few minutes puts the account at risk"
 		switch pp.ID {
 		case agyCLIID:
-			// read when the user asks, the account agy is on (agy_asked.go)
-			why = "usage read only when you ask, for the account agy is on: magpie quota refresh agy-cli"
+			// the account agy is on by itself where agy has `agy usage`
+			// (agy_auto_read.go); each account when the user asks
+			// (agy_asked.go)
+			why = "usage read when you ask (magpie quota refresh agy-cli [<account>]), and for the account agy is on every 10 minutes with agy " + agyUsageCmdMin + " or later"
 		case agyTUIID:
 			// read when the user asks, each account (agyTUICardFetches)
 			why = "usage read only when you ask: magpie quota refresh agy-tui <account>"
@@ -195,7 +184,7 @@ func pluginLoginQuota(ctx context.Context, l Login) SubscriptionQuota {
 		return q
 	}
 	asked := readWhenAsked(pp.ID) && isAgyAsked(ctx)
-	if UsageWithheld(pp.ID) && !isAgySwitchReading(ctx) && !asked {
+	if usageWithheld[pp.ID] && !isAgySwitchReading(ctx) && !asked {
 		q.Error = errUsageWithheld
 		return q
 	}
@@ -209,9 +198,11 @@ func pluginLoginQuota(ctx context.Context, l Login) SubscriptionQuota {
 		q.Error = "not signed in"
 		return q
 	}
-	// a read of agy's usage, the user's or Switch automatically's, runs
-	// `agy -p /usage` alone (agy_asked.go), never agy acp or agy's TUI;
-	// an agy-cli too old to be asked so isn't asked
+	// a read of agy's usage, the user's or magpie's own (Switch
+	// automatically's, agy_auto_read.go's), runs agy's own /usage alone
+	// (`agy usage` on agy 1.5.22 and later, `agy -p /usage` before;
+	// agy_asked.go), never agy acp or agy's TUI; an agy-cli too old to be
+	// asked so isn't asked
 	printOnly := pp.ID == agyCLIID && (asked || isAgySwitchReading(ctx))
 	if printOnly && agyPluginOld(pp) {
 		q.Error = errAgyPluginOld

@@ -83,6 +83,34 @@ type Settings struct {
 	// Plugins page's README, for a small server where its watch for them
 	// is work enough to matter (Yayoi_no_yume on X). Off means shown.
 	NoBird bool `json:"noBird,omitempty"`
+	// NoSavings keeps what the routing groups saved off the window's
+	// sidebar, the tray panel and the Routing groups page (chen on
+	// Discord, 12-04, who runs the web GUI and found the cards in the
+	// way): Settings › General's Routing savings. Off means shown, as
+	// magpie opens (52346d8107). Turned off, then on, it brings back the
+	// small cards too (NoSavingsCard).
+	NoSavings bool `json:"noSavings,omitempty"`
+	// NoSavingsCard keeps the small cards of it, the sidebar's and the
+	// tray panel's line, away and leaves the Routing groups page's panel
+	// as it is: a small card's × (chen, 12-05, who closed the sidebar's
+	// and wanted the page's kept). Set by /api/settings/savings only;
+	// Routing savings turned On clears it. Before it, the × set
+	// NoSavings, and a settings.json from then keeps both away.
+	NoSavingsCard bool `json:"noSavingsCard,omitempty"`
+	// NoSavingsPanel keeps the Routing groups page's panel of it away and
+	// leaves the small cards as they are: the panel's Hide (chen, 12-06,
+	// who wanted the page's panel gone on its own). Set by
+	// /api/settings/savings only; Routing savings turned On clears it, as
+	// it does NoSavingsCard.
+	NoSavingsPanel bool `json:"noSavingsPanel,omitempty"`
+	// NoGroupSavings keeps the line under each routing group's Tokens row,
+	// what the group's last 7 days saved, away and leaves the panel and
+	// the small cards as they are: the line's right-click Hide this line,
+	// or Settings › General › Advanced (chen, 12-07, who wanted the line
+	// gone and the panel kept). Set by /api/settings/savings only, and
+	// on its own: Routing savings turned On leaves it, as it has its own
+	// row to bring the line back. Routing savings Off hides the line too.
+	NoGroupSavings bool `json:"noGroupSavings,omitempty"`
 	// Contrast is Increase contrast, as the system's: darker text, edges
 	// that read at 3:1 and plainer selection, for low vision
 	// (usrname1833 on Discord). "" follows the system's
@@ -147,8 +175,13 @@ type Settings struct {
 	InUncached bool `json:"inUncached,omitempty"`
 	// CardHide is what the allowance cards leave off a window's reset line
 	// (Yi_timeL on X, who found them cluttered): "pace" its Pace number,
-	// "whole" the whole-window estimate, "cost" that estimate's API price.
-	// The reset time always stays. Empty, every one is shown, as before.
+	// "whole" the whole-window estimate, "cost" that estimate's API price,
+	// "resets" the card's row of resets ("↺ 2 resets · until …", and
+	// Claude's line pointing to claude.ai's), which Yi_timeL asked to hide
+	// too. That one goes wherever an allowance is shown (the Usage page,
+	// the tray panel, Providers' account meters, the TUI); Settings' Auto-use
+	// resets still lists them, and the expiry notice (ResetReminder) still
+	// comes. The reset time always stays. Empty, every one is shown.
 	CardHide []string `json:"cardHide,omitempty"`
 	// DayStart is the hour a day starts at in usage: 0 is midnight, and 1 to
 	// 6 count the small hours before it with the day before (ssharpcc on X,
@@ -297,10 +330,15 @@ type Settings struct {
 	// (pii.Root), an absolute path on this computer, so a sync never
 	// carries it; "" is magpie's cache, as before (MetalHqa on X: the
 	// models filled his C: drive).
-	RedactModelDir string          `json:"redactModelDir,omitempty"`
-	RedactPersonal bool            `json:"redactPersonal,omitempty"`
-	RedactKinds    map[string]bool `json:"redactKinds,omitempty"`
-	RedactWords    []string        `json:"redactWords,omitempty"`
+	RedactModelDir string `json:"redactModelDir,omitempty"`
+	// RedactModelDevice is where Privacy Filter runs (pii.Devices): ""
+	// is pf-serve's own pick, "cpu" the CPU, else a GPU by its ggml id
+	// ("Vulkan1"; gunmu0721 on X: it filled the small card his display
+	// is on and lagged). This computer's, as its GPUs are.
+	RedactModelDevice string          `json:"redactModelDevice,omitempty"`
+	RedactPersonal    bool            `json:"redactPersonal,omitempty"`
+	RedactKinds       map[string]bool `json:"redactKinds,omitempty"`
+	RedactWords       []string        `json:"redactWords,omitempty"`
 	// RedactWordsAnyCase matches RedactWords in any case (ZoeCats on
 	// Discord); off, the default, a word is matched as written.
 	RedactWordsAnyCase bool `json:"redactWordsAnyCase,omitempty"`
@@ -408,7 +446,7 @@ type Settings struct {
 	// (gateway/request_text.go). The request archive is apart from it.
 	HideRequestText bool `json:"hideRequestText,omitempty"`
 	// RequestArchive keeps each call the gateway serves — its headers and
-	// bodies both ways, secrets taken out — in the S3 bucket sync keeps
+	// bodies both ways, secrets taken out — in the S3 bucket (or Azure Blob container) sync keeps
 	// its backup in (gateway/archive.go), for looking into a request later.
 	RequestArchive bool `json:"requestArchive,omitempty"`
 	// RequestArchiveMaxMB is how much of each body the archive keeps, in
@@ -584,6 +622,17 @@ type Settings struct {
 	// (a plugin's until) and the tries after it are kept, so no day is
 	// skipped (provider.checkinGate).
 	CheckinAt string `json:"checkinAt,omitempty"`
+	// CheckinAtOf is one provider's own check-in time of day, in the zone
+	// it was set in (ClockIn of ClockCheckinOf), by its check-in's key
+	// (CheckinKey): it takes CheckinAt's place for that check-in alone
+	// (dsl_492 on X: 给指定的供应商手动设置自动签到时间). One with none
+	// follows CheckinAt and isn't kept.
+	CheckinAtOf map[string]string `json:"checkinAtOf,omitempty"`
+	// RelayCheckins turns a relay's daily check-in on, by provider id: a
+	// New API site's own 签到, asked with the account's access token the
+	// provider keeps for its balance (provider/relay_checkin.go). Off
+	// unless the user turns it on.
+	RelayCheckins map[string]bool `json:"relayCheckins,omitempty"`
 	// ReplyModel is what a reply's model name says when the request went
 	// out under another name than the one asked for (a group's member, a
 	// model's own id, a provider/model id): "" the model the agent asked
@@ -710,6 +759,10 @@ type Settings struct {
 	// puts it in as it quits, and Settings' version row still offers it.
 	NoUpdatePill bool   `json:"noUpdatePill,omitempty"`
 	UpdateSkip   string `json:"updateSkip,omitempty"`
+	// NoWhatsNew keeps the release notes from opening by themselves after
+	// an update (Alex on Discord); Settings' What's new row still opens
+	// them.
+	NoWhatsNew bool `json:"noWhatsNew,omitempty"`
 	// NoAutoUpdate stops magpie asking for a newer version by itself, and
 	// so downloading one (#472): only Settings' Check, or magpie update,
 	// asks then. UpdateEvery is how often it asks otherwise, in minutes:
@@ -761,6 +814,13 @@ type Settings struct {
 	// it reads, else Image recognition's, else the automatic one
 	// (gui.translateModel).
 	Translate string `json:"translate,omitempty"`
+	// GroupDraft is the model Smart create and Smart edit draft a routing
+	// group with (YALLFM on X: a cheap Image recognition pick drafted
+	// them, with no way to ask a stronger one): a model's id
+	// (provider/model, group/<id>), or empty for magpie's choice, the one
+	// the listings are translated with by default (gui.draftModel). A
+	// pick magpie can't find any more is kept, and said.
+	GroupDraft string `json:"groupDraft,omitempty"`
 	// ImageGen is the model magpie's generate_image tool draws with (the
 	// gateway's /v1/images/generations when a request names no model): a
 	// model's id, "off", or empty for one magpie picks (gateway.drawer).
@@ -772,6 +832,16 @@ type Settings struct {
 	// for one magpie picks (gateway.videomaker). ImageGen's "off" turns it
 	// off too.
 	VideoGen string `json:"videoGen,omitempty"`
+	// SpeechToText and TextToSpeech are the models speech is turned into
+	// text with, and text read aloud with, when a request names none
+	// (Hank on Discord, as ImageGen is for images): the chat page's voice
+	// input and read-aloud, a page's dictation and tts, Quick check, and
+	// the gateway's /v1/audio/* with no model. A model's id
+	// (provider/model, group/<id>), "off", or empty for the first one a
+	// provider that is on serves (gateway.audioModel). A pick magpie can't
+	// find any more is kept and said, and the first one serves meanwhile.
+	SpeechToText string `json:"speechToText,omitempty"`
+	TextToSpeech string `json:"textToSpeech,omitempty"`
 	// ImageTimeout is how long, in minutes, a vendor is given to draw an
 	// image and send it (neighbads on X: a slow image endpoint needs more
 	// than 5): from 1 to ImageTimeoutMost, 0 for ImageTimeoutDefault.
@@ -846,9 +916,17 @@ type Settings struct {
 	// for SearchCountDefault. A web_search call that names a count (the
 	// web-search MCP server's) is answered with that.
 	SearchCount int `json:"searchCount,omitempty"`
+	// PageReader is what reads a page for web_fetch and the chat page's
+	// read_url (iwinux on Discord): "" for magpie's own fetch, or the
+	// vendor id of a search API a plugin gives that reads pages too
+	// (provider.SearchVendor.Reads). That API is asked first, with its
+	// keys, and magpie's own fetch reads the page when it fails; a page
+	// at a private address never goes to it (gateway.readPage).
+	PageReader string `json:"pageReader,omitempty"`
 	// TrayUsages are the subscriptions and plans whose windows are shown
 	// beside the tray icon, in the order shown, each by its provider and
-	// account ("claude|a@b.c"); none when empty.
+	// account ("claude|a@b.c"), or a key's fingerprint on the card of one
+	// of a provider's keys (provider.QuotaCardID, #9103); none when empty.
 	TrayUsages []string `json:"trayUsages,omitempty"`
 	// TrayUsage is TrayUsages' first, all a magpie before them read: a file
 	// with it and no TrayUsages shows that one, and it is kept written for
@@ -1025,8 +1103,14 @@ type Settings struct {
 	// over PlainNames and PlainOwnNames, which it keeps for when it is
 	// turned off (#8645; provider.SuffixID). A name the user gave stays.
 	IDNames bool `json:"idNames,omitempty"`
+	// ProviderFirst has those lists name each model with its provider's
+	// before its name, "DeepSeek · DeepSeek V4", so an agent's picker that
+	// sorts by name keeps each provider's together (Sinian__ on X;
+	// provider.SuffixFirst). Like IDNames it is set over PlainNames and
+	// PlainOwnNames, which it keeps, and the two are never on together.
+	ProviderFirst bool `json:"providerFirst,omitempty"`
 	// AgentSuffix is an agent's own Provider in model names, by the id
-	// its lists are kept by (lower-cased): "on", "own", "off" or "id", over
+	// its lists are kept by (lower-cased): "on", "own", "off", "id" or "first", over
 	// PlainNames and PlainOwnNames for that agent alone (KillTry27355 on
 	// X). An agent it doesn't name follows those two (provider.LabelsFor).
 	AgentSuffix map[string]string `json:"agentSuffix,omitempty"`
@@ -1153,8 +1237,6 @@ type Settings struct {
 	// what OpenAI does with its own models, 272K though they can take
 	// more, and Anthropic with its, 200K unless a [1m] one is picked.
 	FullContext bool `json:"fullContext,omitempty"`
-	// AgyQuotaCards opts into agy-cli's original allowance reads; default off.
-	AgyQuotaCards bool `json:"agyQuotaCards,omitempty"`
 	// DesktopLongest has Claude Desktop list a model of 1M tokens or more
 	// once, as its 1M entry (its id with Claude Code's "[1m]"), instead of
 	// twice (#1272): Desktop adds a "1M context window" entry beside any
@@ -1187,6 +1269,11 @@ type Settings struct {
 	// (wangye1644294 on X) before finishing it. Kept here, not in the
 	// page's storage, so the panel, the window and a reload agree.
 	GuideHidden bool `json:"guideHidden,omitempty"`
+	// PanelArtHidden: the user turned off the tray panel's Artifacts tab,
+	// its newest artifacts, from the tab's own menu (Phoen1xCode on
+	// Discord); Settings › General brings it back. Shown by default
+	// (@WJaunita45604 on X asked for them).
+	PanelArtHidden bool `json:"panelArtHidden,omitempty"`
 	// CompactAt is the window told for a longer one when FullContext is
 	// off, in tokens: 0 is WorkingWindow (#876: 272K was the only one).
 	// A provider's or a model's own (ModelCompacts) comes before it.
@@ -1257,6 +1344,10 @@ type Settings struct {
 	// the platform's stack (or Omarchy's). Sync never replaces them.
 	UIFont   *fonts.Face `json:"uiFont,omitempty"`
 	CodeFont *fonts.Face `json:"codeFont,omitempty"`
+	// FallbackFont is an installed family drawn after both of them, for
+	// what they lack: a Nerd Font's icons in an agent's session title,
+	// while Chinese keeps its own font (oceanpku on X). "" adds none.
+	FallbackFont string `json:"fallbackFont,omitempty"`
 	// How the agents are listed, by agent id. AgentOrder comes first, as
 	// ordered; an agent it doesn't name (one installed since) follows in
 	// magpie's own order. A hidden agent is folded away at the bottom of the
@@ -1278,6 +1369,29 @@ type Settings struct {
 	// PluginPageOrder is how the sidebar lists the plugins' pages, by page
 	// key, as they were dragged there; a page it doesn't name follows.
 	PluginPageOrder []string `json:"pluginPageOrder,omitempty"`
+	// PluginPagesFolded folds the sidebar's Plugins group, the plugins'
+	// own pages, under its heading (chen on Discord, 12-05). Kept here,
+	// not in the browser, so it holds over an update (a Docker image
+	// pulled again on the same /config) and in another browser.
+	PluginPagesFolded bool `json:"pluginPagesFolded,omitempty"`
+	// NavFolded are the sidebar's other groups folded under their
+	// headings, by name: work, models, insights, extend (chen in #help,
+	// 12-06). Kept here for the same reason; Plugins' stays above.
+	NavFolded []string `json:"navFolded,omitempty"`
+	// ProviderGroups are the groups the user made on the Providers page to
+	// tidy a long list (#7230), each folded or open as it was left. They
+	// change how that page shows the list and nothing else: routing, the
+	// providers' ids and the order they are tried in never read them.
+	// Kept here, not in the browser, so every browser (Docker's GUI opened
+	// from several) and a new image on the same /config show them alike.
+	ProviderGroups []ProviderGroup `json:"providerGroups,omitempty"`
+	// ProviderUngroupedAt is where that page draws the providers in none
+	// of ProviderGroups, under their own Ungrouped header, while there are
+	// groups (chen on Discord): after this many groups, or after them all
+	// when unset, which is where it starts and where a new group goes
+	// above it. ProviderUngroupedFolded is that header folded.
+	ProviderUngroupedAt     *int `json:"providerUngroupedAt,omitempty"`
+	ProviderUngroupedFolded bool `json:"providerUngroupedFolded,omitempty"`
 	// PanelUsageHidden are the subscriptions, by provider id, that the tray
 	// panel's Allowances tab leaves out (H20 on Discord). It is what the
 	// panel shows, nothing more: routing, caps, the Usage page and the menu
@@ -1291,7 +1405,8 @@ type Settings struct {
 	UsageAgentsHidden []string `json:"usageAgentsHidden,omitempty"`
 	// UsageCardsHidden are the allowance cards the Usage page's Overview
 	// leaves out (whqtian_07012 on Discord), each as its tray card id (the
-	// provider id, then "|" and the account when there is one) and "|plan"
+	// provider id, then "|" and the account when there is one, or a key's
+	// fingerprint: provider.QuotaCardID, #9103) and "|plan"
 	// or "|balance", so StepFun's balance card goes while its plan card
 	// stays. Only what is shown: the tray panel's Allowances tab, the menu
 	// bar's cells, tooltip and Windows' tray figure, and the TUI's Usage
@@ -1365,6 +1480,11 @@ type Settings struct {
 	// Harness's own DeepSeek models, #1642): only magpie's are offered, and
 	// one the agent is set to stays.
 	OwnModelsHidden []string `json:"ownModelsHidden,omitempty"`
+	// OwnModelsShown are the agents, by id, whose own models the user
+	// switched on in their model list. Only Codex's is read: Usage only on
+	// its ChatGPT subscription leaves them out of its picker (#2530)
+	// unless they are here (provider.OwnModelsLeftOut).
+	OwnModelsShown []string `json:"ownModelsShown,omitempty"`
 	// AgentEfforts are the reasoning efforts the gateway asks for on an
 	// agent's requests, by agent id, for an agent whose own config can't
 	// carry one (Cursor Private Inference, #1003): one of the levels in
@@ -1506,6 +1626,14 @@ type Settings struct {
 	// for it (kdajenks on X). Absent is the usual speed
 	// (provider.ModelTier).
 	ModelTiers map[string]string `json:"modelTiers,omitempty"`
+	// ModelEffortDeciders are the decision models the user had pick one
+	// model's reasoning for each turn, by "<provider id>/<model id>": a
+	// model ("provider/model", Jev) or a routing group ("group/<id>"),
+	// asked as a routing group whose effort is picked per turn asks its
+	// classifier, while the model stays the one the agent asked for
+	// (GoldenLoaf12h on X). Absent is the agent's effort
+	// (provider.ModelEffortBy).
+	ModelEffortDeciders map[string]string `json:"modelEffortDeciders,omitempty"`
 	// ModelFastOffered are the models the user said serve Fast (service
 	// tier "priority"), by "<provider id>/<model id>", though their
 	// vendor's list offers no tier (#8107): Codex is offered Fast on them
@@ -1513,8 +1641,9 @@ type Settings struct {
 	// model's own: that is ModelTiers (provider.FastOffered).
 	ModelFastOffered map[string]bool `json:"modelFastOffered,omitempty"`
 	// ModelKinds is what the user said a model makes, by "<provider
-	// id>/<model id>": "image" or "video", for a provider set up with a
-	// base URL whose own model list doesn't say so (shen-joe, #1399).
+	// id>/<model id>": "image", "video", "speech" or "transcription", for
+	// a provider set up with a base URL whose own model list doesn't say
+	// so (shen-joe, #1399).
 	// Absent leaves it to the vendor's list and the model's name (see
 	// provider.SetModelKind).
 	ModelKinds map[string]string `json:"modelKinds,omitempty"`
@@ -2198,7 +2327,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.GatewayConversations = cur.GatewayConversations
 	s.GatewayKeepDays, s.GatewayKeepMB = cur.GatewayKeepDays, cur.GatewayKeepMB
 	s.SessionReads = cur.SessionReads
-	s.UIFont, s.CodeFont = cur.UIFont, cur.CodeFont
+	s.UIFont, s.CodeFont, s.FallbackFont = cur.UIFont, cur.CodeFont, cur.FallbackFont
 	s.Window, s.Proxy, s.Port, s.Dock, s.DockWindow, s.Lightweight = cur.Window, cur.Proxy, cur.Port, cur.Dock, cur.DockWindow, cur.Lightweight
 	s.GPURendering = cur.GPURendering
 	s.DockNever, s.DockSettled = cur.DockNever, cur.DockSettled
@@ -2226,7 +2355,8 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.PanelShortcut = cur.PanelShortcut
 	s.RedactModel, s.RedactModelName, s.RedactModelScore = cur.RedactModel, cur.RedactModelName, cur.RedactModelScore
 	s.RedactModelOff, s.RedactModelAuto = cur.RedactModelOff, cur.RedactModelAuto
-	s.RedactModelDir = cur.RedactModelDir // a folder of this computer's
+	s.RedactModelDir = cur.RedactModelDir       // a folder of this computer's
+	s.RedactModelDevice = cur.RedactModelDevice // a GPU of this computer's
 	s.ClaudeRunsMost = cur.ClaudeRunsMost
 	s.RequestArchiveLocal, s.RequestArchiveLocalMB = cur.RequestArchiveLocal, cur.RequestArchiveLocalMB
 	s.AgentsHere = cur.AgentsHere
@@ -2552,6 +2682,10 @@ var parsed struct {
 	normed bool
 }
 
+// Parse is settings.json's contents b read as Load reads them, for a
+// caller that decides by one read of the file it has checked itself.
+func Parse(b []byte) (Settings, error) { return parse(b) }
+
 // parse is settings.json's contents b read as Settings, from its last good
 // generation when b doesn't parse. Each call has a Settings of its own to
 // change: the one kept for the same bytes is cloned, never handed out.
@@ -2656,8 +2790,11 @@ func GatewayAddr() string {
 // SavedAddr is GatewayAddr with MAGPIE_ADDR left aside: the address of the
 // magpie whose settings these are, which one the variable moves (magpie-dev,
 // a sandbox) runs beside.
-func SavedAddr() string {
-	p := Shared().Port
+func SavedAddr() string { return SavedAddrOf(Shared()) }
+
+// SavedAddrOf is SavedAddr by the settings s.
+func SavedAddrOf(s Settings) string {
+	p := s.Port
 	if p == 0 || CheckPort(p) != nil {
 		p = DefaultPort
 	}
@@ -2669,6 +2806,16 @@ func SavedAddr() string {
 func Save(s Settings) error {
 	defer lockFile()()
 	return save(s, false)
+}
+
+// ProviderGroup is one of the user's groups on the Providers page: a name,
+// the providers in it by id (one provider is in one group at most), and
+// whether it is folded under its heading.
+type ProviderGroup struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Members []string `json:"members,omitempty"`
+	Folded  bool     `json:"folded,omitempty"`
 }
 
 // SessionReads is the user's answer to which agents' session files magpie
@@ -2984,6 +3131,15 @@ func SetRedactModelDir(dir string) error {
 	return save(s, false)
 }
 
+// SetRedactModelDevice keeps where Privacy Filter runs: "" for
+// pf-serve's own pick, "cpu", or a GPU's id.
+func SetRedactModelDevice(device string) error {
+	defer lockFile()()
+	s := load()
+	s.RedactModelDevice = device
+	return save(s, false)
+}
+
 // SetRedactModelName keeps the local model the user picked while it is
 // off, for turning it on.
 func SetRedactModelName(name string) error {
@@ -3077,6 +3233,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 			return err
 		}
 	}
+	if err := fonts.ValidateFamily(s.FallbackFont); err != nil {
+		return err
+	}
 	if !slices.Contains(Currencies, s.Currency) {
 		return fmt.Errorf("currency must be one of %v, not %q", Currencies, s.Currency)
 	}
@@ -3104,6 +3263,11 @@ func saveOwn(s Settings, recording, reads bool) error {
 	}
 	if _, _, ok := Clock(s.CheckinAt); s.CheckinAt != "" && !ok {
 		return fmt.Errorf("the check-in's time of day must look like 09:00, not %q", s.CheckinAt)
+	}
+	for k, at := range s.CheckinAtOf {
+		if _, _, ok := Clock(at); !ok {
+			return fmt.Errorf("%s's check-in time of day must look like 09:00, not %q", k, at)
+		}
 	}
 	if !slices.Contains(TrayEvery, s.TrayUsageEvery) {
 		return fmt.Errorf("the menu bar's usage is refreshed every %v minutes, not %d", TrayEvery, s.TrayUsageEvery)
@@ -3244,6 +3408,10 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if s.Translate != "" && s.Translate != "off" && !strings.Contains(s.Translate, "/") {
 		return fmt.Errorf("the translation model must be a model's id such as openai/gpt-5-mini, or off, not %q", s.Translate)
 	}
+	s.GroupDraft = strings.TrimSpace(s.GroupDraft)
+	if s.GroupDraft != "" && !strings.Contains(s.GroupDraft, "/") {
+		return fmt.Errorf("the model routing groups are drafted with must be a model's id such as openai/gpt-5-mini, not %q", s.GroupDraft)
+	}
 	s.CodexTitles = strings.TrimSpace(s.CodexTitles)
 	if s.CodexTitles != "" && s.CodexTitles != "off" && !strings.Contains(s.CodexTitles, "/") {
 		return fmt.Errorf("the model for Codex's titles must be a model's id such as openai/gpt-5-mini, or off, not %q", s.CodexTitles)
@@ -3335,6 +3503,14 @@ func saveOwn(s Settings, recording, reads bool) error {
 	s.ImageGen = strings.TrimSpace(s.ImageGen)
 	if s.ImageGen != "" && s.ImageGen != "off" && !strings.Contains(s.ImageGen, "/") {
 		return fmt.Errorf("the image generation model must be a model's id such as openai/gpt-image-2, or off, not %q", s.ImageGen)
+	}
+	for _, f := range []struct {
+		v    *string
+		what string
+	}{{&s.SpeechToText, "speech-to-text model must be a model's id such as openai/whisper-1"}, {&s.TextToSpeech, "text-to-speech model must be a model's id such as openai/gpt-4o-mini-tts"}} {
+		if *f.v = strings.TrimSpace(*f.v); *f.v != "" && *f.v != "off" && !strings.Contains(*f.v, "/") {
+			return fmt.Errorf("the %s, or off, not %q", f.what, *f.v)
+		}
 	}
 	s.VideoGen = strings.TrimSpace(s.VideoGen)
 	if s.VideoGen != "" && !strings.Contains(s.VideoGen, "/") {
@@ -3525,6 +3701,23 @@ func (s Settings) normal() Settings {
 	if h, m, ok := Clock(s.CheckinAt); ok {
 		s.CheckinAt = fmt.Sprintf("%02d:%02d", h, m)
 	}
+	// a check-in's own, by its key; one with none isn't kept
+	if s.CheckinAtOf != nil {
+		of := map[string]string{}
+		for k, at := range s.CheckinAtOf {
+			k, at = strings.TrimSpace(k), strings.TrimSpace(at)
+			if h, m, ok := Clock(at); ok {
+				at = fmt.Sprintf("%02d:%02d", h, m)
+			}
+			if k != "" && at != "" {
+				of[k] = at
+			}
+		}
+		s.CheckinAtOf = of
+		if len(of) == 0 {
+			s.CheckinAtOf = nil
+		}
+	}
 	s.BarkServer, s.BarkKey, s.BarkDaily = normalBark(s.BarkServer, s.BarkKey, s.BarkDaily)
 	s.TelegramToken, s.TelegramChat = strings.TrimSpace(s.TelegramToken), strings.TrimSpace(s.TelegramChat)
 	s.TelegramAPI = NormalTelegramAPI(s.TelegramAPI)
@@ -3613,7 +3806,7 @@ func ids(in []string) []string {
 
 // CardParts are what CardHide can leave off an allowance card, in the order
 // the card shows them.
-var CardParts = []string{"pace", "whole", "cost"}
+var CardParts = []string{"pace", "whole", "cost", "resets"}
 
 // cardHide is CardHide as kept: the parts it knows, once each, in the
 // card's order; nil when none, as every part is shown.

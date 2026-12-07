@@ -84,7 +84,8 @@ const groupUsage = `usage:
                                           you don't have goes to the same model from a provider you have, or is
                                           left out; --over <id> replaces that group (the author's newer version)
   magpie group rm <id>…                   remove groups (one magpie found is hidden instead)
-  magpie group restore <id>               bring back a group magpie found that you removed
+  magpie group restore <id>               bring back a group magpie found that you removed, or give one you
+                                          changed back to magpie (your version stays in its history)
   magpie group auto [on|off]              whether magpie finds groups on its own (on by default); off, none is
                                           listed or served — yours, and found ones you changed, stay — and an
                                           agent set to one is moved to its model from one provider; on brings
@@ -779,6 +780,9 @@ func groupCmd(args []string) error {
 		if len(rest) == 0 || strings.Contains(rest[0], "=") {
 			return fmt.Errorf("magpie group add <name> models=<m1>[,m2…] [routing=…] [stays=…]\n\n%s", groupUsage)
 		}
+		if err := notFlag(rest[0], "a name"); err != nil {
+			return err
+		}
 		verb := "added"
 		if slices.ContainsFunc(provider.Groups(), func(o provider.Group) bool {
 			return !o.Hidden && strings.EqualFold(o.Name, strings.TrimSpace(rest[0])) && !slices.ContainsFunc(rest[1:], func(kv string) bool { return strings.HasPrefix(kv, "id=") })
@@ -834,6 +838,11 @@ func groupCmd(args []string) error {
 	case "copy", "duplicate", "dup", "clone":
 		if len(rest) < 1 {
 			return fmt.Errorf("magpie group copy <id> [name]")
+		}
+		for _, w := range rest[1:] {
+			if err := notFlag(w, "a name"); err != nil {
+				return err
+			}
 		}
 		src, err := findGroup(rest[0])
 		if err != nil {
@@ -1017,7 +1026,15 @@ func restoreGroup(ref string) (provider.Group, error) {
 		return g, err
 	}
 	if !g.Hidden {
-		return g, fmt.Errorf("%s isn't removed", g.ID)
+		if strings.HasPrefix(g.ID, "auto-") && !g.Auto {
+			// a found group the user changed: magpie's again, the one it
+			// finds now (their version stays in its history)
+			if err := provider.RefindGroup(g.ID); err != nil {
+				return g, err
+			}
+			return findGroup(g.ID)
+		}
+		return g, fmt.Errorf("%s isn't removed or changed", g.ID)
 	}
 	if err := provider.ShowGroup(g.ID); err != nil {
 		return g, err
@@ -1300,7 +1317,8 @@ func groups() error {
 			model, _ := provider.MemberEffort(id)
 			_, served := servedEntry(names, model)
 			picked := g.Routing == provider.Manual && id == g.Picked()
-			if served && (picked || g.Routing != provider.Manual) {
+			// one switched off in the group is asked no more (#8881)
+			if served && (picked || g.Routing != provider.Manual && !g.IsOff(id)) {
 				ready = true
 			}
 			shown := typedMember(g, id)

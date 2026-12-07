@@ -16,7 +16,7 @@ func init() {
 	for _, w := range []*wbSite{wbCN, wbAI} {
 		movers[w.id] = &mover{
 			pkg:    "@magpie-community/opencode-workbuddy-auth",
-			min:    "0.2.50", // 0.2.50: a switch on the China build (off by default, for accounts used only through this magpie) counts deepseek-v4.1-flash's daily window from the ledger against the measured 2e8 and routes on it, so the account's cap stops the model before WorkBuddy refuses it (plugins#1806, zane668); off, the card is 0.2.49's, WorkBuddy's refusal only; the reasons for earlier mins are in this line's git history
+			min:    "0.2.58", // 0.2.58: glm-5.4 and other models /v3/config says take images get them (plugins#2108); 0.2.57 reads usage.jsonl once for every account, so many accounts no longer take magpie-bun past 2.5GB (plugins#2114); the reasons for earlier mins are in this line's git history
 			agents: []string{w.id},
 			out: func() ([]Moving, error) {
 				var out []Moving

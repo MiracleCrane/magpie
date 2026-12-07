@@ -73,7 +73,7 @@ func subagentModels() []subagentModel {
 			m.Provider, m.PName, m.Icon = e.Provider.ID, e.Provider.Name, e.Provider.Icon
 		}
 		if a := e.Provider.Account; a != nil && a.User != "" {
-			m.Note = a.User
+			m.Note = e.Provider.AccountShown(a.User)
 		}
 		if m.Group {
 			m.Note = ""
@@ -318,12 +318,14 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 	// a market skill's check before it is added: its files are fetched
 	// as adding it would, and kept for the add
 	mux.HandleFunc("POST /api/library/check/market", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ Source, ID string }
+		var in struct{ Source, ID, Job string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		rep, err := library.ScanMarketSkill(in.Source, in.ID)
+		ctx, done := library.WithDownload(r.Context(), in.Job)
+		defer done()
+		rep, err := library.ScanMarketSkillCtx(ctx, in.Source, in.ID)
 		if err != nil {
 			fail(rw, err)
 			return
@@ -485,17 +487,39 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		http.ServeFile(rw, r, f)
 	})
 	mux.HandleFunc("POST /api/library/skills/probe", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ Source string }
+		var in struct{ Source, Job string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		p, err := library.ProbeSkills(in.Source)
+		ctx, done := library.WithDownload(r.Context(), in.Job)
+		defer done()
+		p, err := library.ProbeSkillsCtx(ctx, in.Source)
 		if err != nil {
 			fail(rw, err)
 			return
 		}
 		writeJSON(rw, p)
+	})
+	// how far a skill's download has come, by the job the page named
+	// when it asked for the install (download.go); 204 once it is over
+	mux.HandleFunc("GET /api/library/download", func(rw http.ResponseWriter, r *http.Request) {
+		st, ok := library.Download(r.URL.Query().Get("job"))
+		if !ok {
+			rw.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(rw, st)
+	})
+	// a skill's download stopped by the reader: nothing of it is kept
+	mux.HandleFunc("POST /api/library/download/cancel", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Job string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		library.CancelDownload(in.Job)
+		rw.WriteHeader(http.StatusNoContent)
 	})
 	// the Claude Code plugins at an address: a folder, a repository, a
 	// marketplace.json (plugin.go); nothing is written
@@ -548,6 +572,21 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		v, err := libraryView(up)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	// which Claude plugins changed at their sources: the page as it is,
+	// each plugin with a source carrying what the check found of it
+	// (plugin_check.go)
+	mux.HandleFunc("POST /api/library/plugins/check", func(rw http.ResponseWriter, r *http.Request) {
+		if _, err := library.CheckPlugins(); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := libraryView(nil)
 		if err != nil {
 			fail(rw, err)
 			return
@@ -660,6 +699,54 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		}
 		writeJSON(rw, v)
 	})
+	// omp's plugins, for omp and each of its profiles: switched on or off
+	// as `omp plugin enable|disable` does, installed and uninstalled by
+	// omp's own command
+	mux.HandleFunc("GET /api/library/omp", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, library.ReadOmpPlugins())
+	})
+	mux.HandleFunc("POST /api/library/omp", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Omp, ID string
+			On      bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.SetOmpPlugin(in.Omp, in.ID, in.On)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	mux.HandleFunc("POST /api/library/omp/install", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Omp, Source string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.InstallOmpPlugin(in.Omp, in.Source)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	mux.HandleFunc("POST /api/library/omp/remove", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Omp, ID string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.RemoveOmpPlugin(in.Omp, in.ID)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
 	// RTK:which agents have its hook, switching one on or off, and
 	// installing rtk when the page is asked to
 	mux.HandleFunc("GET /api/library/rtk", func(rw http.ResponseWriter, r *http.Request) {
@@ -731,6 +818,27 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		} else {
 			v, err = library.InstallRTK()
 		}
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	// context-mode: which agents have it, and switching one on or off with
+	// that agent's own install and uninstall
+	mux.HandleFunc("GET /api/library/ctxmode", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, library.ReadCtxMode())
+	})
+	mux.HandleFunc("POST /api/library/ctxmode", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Agent string
+			On    bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.SetCtxMode(in.Agent, in.On)
 		if err != nil {
 			fail(rw, err)
 			return
@@ -978,12 +1086,21 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		var in struct {
 			Names []string
 			Fresh bool
+			// Look reads the agents' sign-ins in the keychain too: a
+			// click's, which macOS may ask the user about first
+			Look bool
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		m, err := library.CheckServers(r.Context(), in.Names, in.Fresh)
+		var m map[string]library.ServerHealth
+		var err error
+		if in.Look && len(in.Names) > 0 {
+			m, err = library.CheckServersLooking(r.Context(), in.Names)
+		} else {
+			m, err = library.CheckServers(r.Context(), in.Names, in.Fresh)
+		}
 		if err != nil {
 			fail(rw, err)
 			return
@@ -1021,6 +1138,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			Source      string
 			Paths       []string
 			Names       []string // the skills to update, of those a check found changed; to bring in, of those found in the agents
+			New         []string // by ID, the new skills of a folder taken whole that an update of the skills named takes in with them
 			Server      library.Server
 			Hook        library.Hook   // a hook saved (#1790)
 			Env         library.EnvVar // a variable saved
@@ -1035,6 +1153,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			App    string            // the app the MCP hub is added to (servers/hub-open)
 			Note   string            // what the MCP router says of itself (servers/hub-note), or a skill's note (skills/note)
 			ID     string            // a market server's, or a market skill's in its repository
+			Job    string            // the page's name for an install's download, to watch and stop it (download.go)
 			Values map[string]string // what a market server needs
 			Dir    string            // a project's folder
 			Instr  *string           `json:"instr"` // a project's own instructions (projects/instructions)
@@ -1131,6 +1250,10 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			// address, kept with its settings, or on again as it was
 			// (swang20201 on X)
 			res, err = library.ServerOn(in.Name, in.On)
+		case "servers/forget-remote":
+			// an agent on another computer off the lists now, its servers
+			// with it, until it connects again (五斤二十一 on Discord)
+			res, err = library.ForgetRemote(in.Agent)
 		case "servers/agents-all":
 			res, err = library.EveryServerAgents(in.Agents, in.On)
 		case "servers/agents-some":
@@ -1141,6 +1264,8 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.RemoveServers(in.Names)
 		case "servers/import":
 			res, err = library.ImportServer(in.Name)
+		case "servers/import-some":
+			res, err = library.ImportServers(in.Names)
 		case "servers/remove-found":
 			res, err = library.RemoveFoundServer(in.Name)
 		case "servers/copy-native":
@@ -1177,6 +1302,19 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.PluginOn(in.Name, in.On)
 		case "plugins/update":
 			res, err = library.UpdatePlugin(in.Name)
+			if res != nil {
+				// not an install: the page says whether it changed, or
+				// which of its parts were left out
+				res.Installed = nil
+			}
+		case "plugins/update-some":
+			if len(in.Names) == 0 {
+				err = errors.New("no plugins to update")
+			} else {
+				res, err = library.UpdatePlugins(in.Names)
+			}
+		case "plugins/update-all":
+			res, err = library.UpdatePlugins(nil)
 		case "plugins/upgrade":
 			res, err = library.UpgradePlugin(in.Name, in.Tag)
 		case "plugins/remove":
@@ -1229,7 +1367,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "subagents/import":
 			res, err = library.ImportSubagents(in.Source, in.Paths, in.Agents)
 		case "skills/install":
-			res, err = library.InstallSkills(in.Source, in.Paths, in.Agents)
+			ctx, done := library.WithDownload(r.Context(), in.Job)
+			res, err = library.InstallSkillsCtx(ctx, in.Source, in.Paths, in.Agents)
+			done()
 		case "skills/create":
 			res, err = library.CreateSkill(in.Name, in.Description, in.Agents)
 		case "skills/update":
@@ -1244,7 +1384,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "skills/update-all":
 			res, err = library.UpdateSkills()
 		case "skills/update-some":
-			res, err = library.UpdateSomeSkills(in.Names)
+			res, err = library.UpdateSomeSkillsAdding(in.Names, in.New)
 		case "skills/agents":
 			res, err = library.SkillAgents(in.Name, in.Agents)
 		case "skills/save":
@@ -1319,7 +1459,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "market/server":
 			res, err = library.InstallServer(in.ID, in.Values, in.Agents)
 		case "market/skill":
-			res, err = library.InstallMarketSkill(in.Source, in.ID, in.Agents)
+			ctx, done := library.WithDownload(r.Context(), in.Job)
+			res, err = library.InstallMarketSkillCtx(ctx, in.Source, in.ID, in.Agents)
+			done()
 		case "projects/add":
 			res, err = library.AddProject(in.Dir)
 		case "projects/remove":

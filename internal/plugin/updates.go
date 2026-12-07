@@ -274,11 +274,15 @@ func LastUpdated(pkg string, since time.Time) (Updated, bool) {
 // CheckUpdates asks npm for each plugin's newest version, updates the
 // ones magpie updates by itself (AutoUpdates) to it and notes the others'
 // as waiting. The plugins updated are loaded again, a reply streaming
-// through the old ones finishing first.
+// through the old ones finishing first. While the plugins answer
+// requests, an update it would make waits (UpdateWaits): loading it
+// again restarts every plugin.
 func CheckUpdates(ctx context.Context) (Updates, error) {
 	var es, gits []Entry
 	var names []string
+	listed := map[string]bool{}
 	for _, e := range Load().Plugins {
+		listed[e.Spec], listed[Name(e.Spec)] = true, true
 		// a git one's package may be on npm too, as someone else's: its
 		// repository is asked instead
 		if IsGit(e.Spec) && !e.Off {
@@ -302,6 +306,20 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 	var errs []error
 	// the plugins updated, whose providers alone are listed again
 	var updated []string
+	// the updates held while the plugins answer requests (UpdateWaits);
+	// every other plugin looked at has none held now
+	holds := map[string]bool{}
+	defer func() {
+		for _, e := range append(gits, es...) {
+			if !holds[e.Spec] && !unknown[e.Spec] {
+				updateGoes(e.Spec)
+			}
+		}
+		// a plugin removed, or its spec changed, while its update was
+		// held: kept on file, it would have the next look come every
+		// lookAgainAtLeast for good
+		forgetHoldsBut(listed)
+	}()
 	// a git one waits for the reader whoever's it is, unless they switched
 	// its automatic updates on: its repository's newest commit is nobody's
 	// release
@@ -320,6 +338,10 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 		w := Waiting{Spec: e.Spec, Package: Name(e.Spec), Version: short(GitCommit(e.Spec)), Latest: short(head), Git: true}
 		if !AutoUpdates(e) {
 			waiting = append(waiting, w)
+			continue
+		}
+		if UpdateWaits(e.Spec, w.Latest) {
+			holds[e.Spec] = true
 			continue
 		}
 		if err := reinstallGit(ctx, e.Spec); err != nil {
@@ -354,6 +376,10 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 		}
 		if !AutoUpdates(e) {
 			waiting = append(waiting, Waiting{Spec: e.Spec, Package: pkg, Version: have, Latest: now})
+			continue
+		}
+		if UpdateWaits(e.Spec, now) {
+			holds[e.Spec] = true
 			continue
 		}
 		if err := installNewest(ctx, pkg, now); err != nil {
@@ -456,7 +482,8 @@ func KeepUpdated(ctx context.Context) {
 			_, _ = CheckUpdates(cctx)
 			cancel()
 		}
-		t.Reset(updateEvery)
+		// sooner when an update waits for the plugins to be quiet
+		t.Reset(nextLook(updateEvery))
 	}
 }
 
@@ -470,13 +497,18 @@ type VersionCheck struct {
 	// (npm didn't say: Why and Error say why), or "folder" for one that
 	// has no versions to ask about. For a plugin from a git repository it
 	// is its repository's answer: "update" when it is at another commit
-	// than Commit (Head), "current", "unknown" (it didn't say), or "git"
-	// when no commit can be compared (bun named none it installed).
+	// than Commit (Head), "current", "pinned" when the spec names that
+	// commit, "unknown" (it didn't say), or "git" when no commit can be
+	// compared (bun named none it installed).
 	Status string `json:"status"`
 	// Commit and Head are a git one's commit installed and its
-	// repository's now, as the page shows them
+	// repository's now, as the page shows them. A pinned one has no Head:
+	// its pin is not the branch's head.
 	Commit string `json:"commit,omitempty"`
 	Head   string `json:"head,omitempty"`
+	// Pin is the commit a git spec fixes (#<commit>), as the spec writes
+	// it: the check was scoped to it, not to the repository's branch.
+	Pin string `json:"pin,omitempty"`
 	// Why is why npm didn't say: "offline" (not reached), "limited" (too
 	// many requests), "registry" (it answered with an error) or "missing"
 	// (it has no such package)
@@ -529,6 +561,7 @@ func CheckNow(ctx context.Context, only ...string) VersionChecks {
 		case IsPath(e.Spec):
 			c.Status = "folder"
 		case IsGit(e.Spec):
+			c.Pin = GitPin(e.Spec)
 			if c.Commit = short(GitCommit(e.Spec)); c.Commit == "" {
 				c.Status = "git"
 			}
@@ -543,6 +576,13 @@ func CheckNow(ctx context.Context, only ...string) VersionChecks {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
+				if c.Pin != "" {
+					c.Status = "update"
+					if SameCommit(c.Commit, c.Pin) {
+						c.Status = "pinned"
+					}
+					return
+				}
 				cctx, cancel := context.WithTimeout(ctx, checkEach)
 				head, err := GitHead(cctx, spec, true)
 				cancel()
@@ -571,7 +611,7 @@ func CheckNow(ctx context.Context, only ...string) VersionChecks {
 			cancel()
 			if err == nil || errors.Is(err, errNotFound) {
 				npmMu.Lock()
-				npmCached()[c.Package] = npmEntry{info, time.Now()}
+				npmCached()[c.Package] = npmEntry{Info: info, At: time.Now(), WeeklyAt: time.Now()}
 				saveNPM()
 				npmMu.Unlock()
 			}
@@ -604,6 +644,10 @@ func CheckNow(ctx context.Context, only ...string) VersionChecks {
 		asked[c.Package] = true
 		switch {
 		case c.Status != "update" || c.Off || c.Auto:
+		case c.Pin != "":
+			// installed off its pin: the pin is what an update gives, as
+			// the hourly look's GitBehind has it
+			waiting = append(waiting, Waiting{Spec: c.Spec, Package: c.Package, Version: c.Commit, Latest: short(c.Pin), Git: true})
 		case c.Head != "":
 			waiting = append(waiting, Waiting{Spec: c.Spec, Package: c.Package, Version: c.Commit, Latest: c.Head, Git: true})
 		default:
@@ -622,7 +666,7 @@ func CheckNow(ctx context.Context, only ...string) VersionChecks {
 	u.Waiting = waiting
 	for _, c := range out {
 		switch c.Status {
-		case "current", "update":
+		case "current", "update", "pinned":
 			u.look(c.Spec, now, nil)
 		case "unknown":
 			u.look(c.Spec, now, lookErr{c})

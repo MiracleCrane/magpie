@@ -1,5 +1,10 @@
 /* Library: instructions, MCP servers and skills for every agent. */
 #view-library { gap: 0; }
+/* The page is drawn anew whole and put back where it was (render), and a
+   click holds what it pressed (app.js): the browser's own anchoring, which
+   WebKit lacks, picked a row of the new page and moved the view again when
+   the rows above it settled, 84px under a chip of the Select bar at 420px */
+#view-library { overflow-anchor: none; }
 /* The tabs stay at the top while the page scrolls under them, on a frosted
    strip that shows, with a hairline, once something is beneath. At the
    page's top nothing is: the strip is not drawn, so over a background
@@ -18,7 +23,7 @@
 .lib-head::before {
   content: ""; position: absolute; z-index: -1; pointer-events: none;
   top: 0; bottom: 0; left: -4px; right: -4px; border-radius: 0 0 11px 11px;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  background: var(--frost, color-mix(in srgb, var(--bg) 92%, transparent));
   -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
   box-shadow: 0 1px 0 transparent; opacity: 0; transition: opacity .18s var(--ease-out), box-shadow .18s var(--ease);
 }
@@ -141,9 +146,9 @@ body:not(.side-nav) :is(#view-library, #view-plugins) { scroll-padding-top: calc
 .lib-hubwhy { margin: 0; padding: 0 12px 10px 44px; margin-top: -4px; font-size: 12px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
 button.row.lib-hubfolded { width: 100%; border: 0; background: none; text-align: left; font: inherit; color: inherit; cursor: pointer; }
 button.row.lib-hubfolded:hover { background: var(--pill); }
-.lib-hubfolded .lib-hubstack > * { width: 18px; height: 18px; border-radius: 5px; box-shadow: 0 0 0 1.5px var(--card); }
-.lib-hubfolded .lib-hubstack > * + * { margin-left: -5px; }
+.lib-hubfolded .lib-foldmark { color: var(--faint); }
 .lib-hubfolded .name { flex: 1; min-width: 0; }
+.lib-hubfolded .lib-foldwhy { flex: none; white-space: nowrap; }
 .lib-hubfolded > svg { flex: none; color: var(--faint); }
 .lib-hubnone { margin: 16px 0; text-align: center; color: var(--muted); }
 /* other apps */
@@ -221,9 +226,9 @@ button.row.lib-hubfolded:hover { background: var(--pill); }
 .lib-skill.offhere > .lib-glyph, .lib-skill.offhere > .lib-logo, .lib-skill.offhere .sub { opacity: .55; }
 .lib-skill.offhere > .lib-agents { opacity: .4; pointer-events: none; }
 /* a server off for everyone (serverSwitch): its switch turns it on again,
-   giving back the agents it had, so its chips wait for that */
+   giving back the agents it had; its chips, none lit, work as an on row's
+   do, and a chip or All turns it on for those agents (ggbr on Discord) */
 .lib-server.off > .lib-glyph, .lib-server.off > .lib-logo, .lib-server.off .name, .lib-server.off .sub { opacity: .55; }
-.lib-server.off > .lib-agents { opacity: .4; pointer-events: none; }
 .lib-server > .lib-switch { align-self: center; margin-left: 8px; }
 .lib-hereline { display: flex; margin-top: 3px; min-width: 0; }
 .lib-hereline > .lib-tag.lib-offhere { cursor: pointer; margin-left: 0; flex: 0 1 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -309,6 +314,10 @@ button.row.lib-hubfolded:hover { background: var(--pill); }
 /* the sets of shared instructions, each switched on or off */
 .lib-sets .lib-cardhead { padding-bottom: 8px; }
 .lib-set.on .name { font-weight: calc(600 + var(--ui-shift, 0)); }
+/* a set's name gives way to its chips, with All ahead of them, so its
+   switch and chevron stay on the row's line in a narrow window */
+.lib-set.with-agents > .who { flex-basis: 0; }
+@media (max-width: 560px) { .lib-set.with-agents > .who { min-width: min(140px, 24%); } }
 .lib-sets .lib-detail { padding-left: 11px; }
 .lib-setagents { padding: 0; min-height: 0; }
 .lib-sets > .lib-cardhead + .row, .lib-sets .lib-detail + .row, .lib-sets .lib-detail + .lib-setadd, .lib-sets .row + .lib-setadd { border-top: 1px solid var(--line-2); }
@@ -337,7 +346,8 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-problems-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .lib-problems-head b { flex: 1 1 10em; font-weight: calc(600 + var(--ui-shift, 0)); min-width: 0; overflow-wrap: break-word; }
 .lib-problems-head .action { flex: none; margin-left: auto; }
-.lib-problems-head .lib-problems-all { margin-left: auto; height: 24px; }
+.lib-problems-head .lib-problems-all { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; min-width: 0; }
+.lib-problems-head .lib-problems-all .action { margin-left: 0; }
 .lib-problems-head .lib-x { margin: -4px -6px -4px -2px; color: var(--muted); }
 .lib-problems-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
 .lib-problems ul { list-style: none; margin: 6px 0 0; padding: 0 0 0 15px; display: grid; gap: 4px; }
@@ -596,6 +606,12 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 
 @media (max-width: 560px) {
   .lib-list .row { flex-wrap: wrap; }
+  /* a found skill's Add and remove stay beside its name, as the hub's rows do (#8883) */
+  .lib-list > .row.lib-found { flex-wrap: nowrap; }
+  /* so a tag beside them gives way first, cut short (its title says it
+     whole), and the trash stays in the row (#9015) */
+  .lib-list > .row.lib-found > .lib-tag { display: block; flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 20px; }
+  .lib-list > .row.lib-found > .lib-tag::before { display: inline-block; margin-right: 5px; vertical-align: 1px; }
   /* a long command ellipsizes beside the row's picture rather than taking
      the name to a line under it (tao0194) */
   .lib-list .lib-row > .lib-glyph + .who, .lib-list .lib-row > .lib-logo + .who { max-width: calc(100% - var(--lib-indent)); }
@@ -620,6 +636,9 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-mkthead { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 10px; }
 .lib-mktback { flex: none; white-space: nowrap; }
 .lib-mkttitle { min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-mkthead .pm-pop { flex: none; }
+.lib-mkthead .pm-pop + .pm-pop { margin-left: -4px; }
+.proto-menu.lib-sharemenu .pm-note:empty { display: none; }
 .lib-mktcard .mk-desc { white-space: pre-line; }
 .lib-like { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 2px 4px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer; transition: color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
 .lib-like:active { transform: scale(.97); }
@@ -639,6 +658,8 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .mk-find input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: none; font-size: 13px; color: var(--fg); }
 .mk-find input::placeholder { color: var(--faint); }
 .mk-find input::-webkit-search-cancel-button { -webkit-appearance: none; }
+/* omp's install field, apart from the last omp's list above it */
+.lib-omp-add { margin-top: 20px; }
 .mk-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--line); border-top-color: var(--fg-2); opacity: 0; transition: opacity .15s; }
 .mk.loading .mk-spin { opacity: 1; animation: mk-spin .7s linear infinite; }
 @keyframes mk-spin { to { transform: rotate(360deg); } }
@@ -687,6 +708,36 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .mk-installs { flex: none; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .mk-add { flex: none; height: 26px; }
 .mk-add.busy { color: var(--muted); }
+/* a skill's download (client.js download): a bar that fills as its files
+   come, or runs along while their size isn't known, and × to stop it; one
+   that failed says why in its place, with Try again */
+.lib-dl { display: flex; align-items: center; gap: 6px; min-width: 0; height: 26px; animation: lib-dl-in .18s cubic-bezier(.23, 1, .32, 1); }
+.lib-dl-track { position: relative; flex: 1; min-width: 48px; height: 4px; border-radius: 2px; background: var(--pill); overflow: hidden; }
+.lib-dl-fill { position: absolute; inset: 0; border-radius: inherit; background: var(--accent); transform-origin: left; transform: scaleX(0); transition: transform .25s linear; }
+.lib-dl-track.wait .lib-dl-fill { right: auto; width: 40%; transform: none; transition: none; animation: lib-dl-run 1.1s linear infinite; }
+.lib-dl-x { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; transition: background .15s ease, color .15s ease; }
+.lib-dl-x:active { transform: scale(.97); }
+@media (hover: hover) and (pointer: fine) { .lib-dl-x:hover { background: var(--pill); color: var(--fg); } }
+.lib-dl-x[hidden] { display: none; }
+.lib-dl.failed { gap: 4px; }
+.lib-dl-err { flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.35; color: var(--red); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-dl-again { flex: none; height: 24px; }
+.mk-addslot { flex: none; display: flex; justify-content: flex-end; min-width: 0; }
+.mk-addslot[data-dl="run"] { flex: 0 1 120px; }
+.mk-addslot[data-dl="failed"] { flex: 99 1 0; } /* the room the foot has, its spacer's too */
+.mk-addslot .lib-dl { flex: 1; }
+.lib-dlbox:not(:empty) { padding: 0 14px 8px 36px; }
+.lib-dlbox .lib-dl.failed .lib-dl-err { white-space: normal; overflow-wrap: anywhere; }
+.mk-scan .lib-dl, .mk-repowait .lib-dl { max-width: 320px; }
+.mk-repowait .lib-dlbox:not(:empty) { padding: 4px 0 0; }
+@keyframes lib-dl-in { from { opacity: 0; } }
+@keyframes lib-dl-run { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) {
+  .lib-dl-fill { transition: none; }
+  .lib-dl-track.wait .lib-dl-fill { width: 100%; animation: lib-dl-pulse 1.1s linear infinite alternate; }
+  .lib-dl-x:active { transform: none; }
+}
+@keyframes lib-dl-pulse { from { opacity: .25; } to { opacity: .7; } }
 .mk-have { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 4px; font-size: 12px; color: var(--muted); }
 .mk-card.have .mk-icon { opacity: .9; }
 /* the rest of a long list, a page at a time, across the grid under it */
@@ -903,7 +954,7 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-pickbox { margin: 0; flex: none; }
 .lib-vl > .row.lib-skill.picked { background: var(--accent-soft); }
 .lib-list > .row.lib-server.picked { background: var(--accent-soft); }
-.lib-list > .row.lib-found.picked { background: var(--accent-soft); }
+.lib-list > .row.lib-found.picked, .lib-list > .row.lib-foundserver.picked { background: var(--accent-soft); }
 .lib-list > .row.lib-subagent.picked { background: var(--accent-soft); }
 .lib-pickbar { position: sticky; bottom: 12px; z-index: 3; margin-top: 8px; min-height: 44px; flex-wrap: wrap; row-gap: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
 .lib-pickall { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-2); white-space: nowrap; }
@@ -1013,7 +1064,7 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .mk-sheet .mk-browser-update { margin: 0; font-size: 12px; color: var(--fg-2); }
 .mk-sheet .mk-browser-update[hidden] { display: none; }
 .mk-sheet .mk-browser-steps { margin: 0; padding-left: 18px; font-size: 12px; color: var(--muted); display: grid; gap: 2px; }
-.mk-sheet .mk-browser-folder { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: center; max-width: 100%; box-sizing: border-box; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 8px; background: var(--card); cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; }
+.mk-sheet .mk-browser-folder { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: center; max-width: 100%; box-sizing: border-box; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 8px; background: var(--card); cursor: var(--grab); user-select: none; -webkit-user-select: none; touch-action: none; }
 .mk-sheet .mk-browser-folder[hidden] { display: none; }
 .mk-sheet .mk-browser-folder > svg { grid-row: span 2; color: var(--fg-2); }
 .mk-sheet .mk-browser-folder-name { font-size: 12.5px; font-weight: calc(500 + var(--ui-shift, 0)); }
@@ -1068,6 +1119,9 @@ body.window .lib-list .lib-row { --lib-indent: 38px; }
 .lib-reader .lib-skillnote label { text-align: left; padding-top: 0; }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   body.web .lib-editor :is(.lib-cmd, .lib-notein) { min-height: 44px; font-size: 16px; line-height: 22px; padding: 10px 9px; }
+  /* a handover link is a word in the source line, not a 44px button: at its
+     height the line pushed a skill's name out of the top of its row (#8883) */
+  body.web .lib-src > .lib-handover { min-height: 0; padding: 0 2px; }
 }
 
 /* the ⋯ at a list's heading (ryanpascal on Discord), and its Remove all red as the bar's was */
@@ -1358,8 +1412,8 @@ button.row.lib-mcpfailrow:focus-visible { outline: 2px solid var(--accent); outl
 .lib-mcpfailcall > span:first-child { flex: 1; min-width: 0; }
 .lib-mcpfailcall .quiet, .lib-mcpfailcall.quiet { color: var(--muted); }
 .lib-mcpms { min-width: 52px; text-align: right; }
-.lib-mcpmore { align-self: center; margin-top: 6px; height: 24px; padding: 0 10px; border: 0; border-radius: 12px; background: none; color: var(--accent); font-size: 12px; }
-@media (hover: hover) and (pointer: fine) { .lib-mcpmore:hover { background: var(--accent-soft); } }
+.lib-mcpall { align-self: center; margin-top: 6px; height: 24px; padding: 0 10px; border: 0; border-radius: 12px; background: none; color: var(--accent); font-size: 12px; }
+@media (hover: hover) and (pointer: fine) { .lib-mcpall:hover { background: var(--accent-soft); } }
 /* who called: each agent's share under its name */
 .lib-mcpmeter { height: var(--px4); margin-top: 6px; border-radius: 2px; background: var(--pill); overflow: hidden; }
 .lib-mcpmeter > i { display: block; height: 100%; border-radius: 2px; background: color-mix(in srgb, var(--accent) 70%, var(--card)); }
@@ -1391,9 +1445,9 @@ button.row.lib-mcpfailrow:focus-visible { outline: 2px solid var(--accent); outl
 .lib-newfound-row .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lib-newfound-row > button { flex: none; }
 
-/* The tray panel's newest artifacts (panelart.js), under the Agents tab's
-   list: rows as tall as the agents', the glyph where their icon is */
-.panel-art { flex: none; display: flex; flex-direction: column; gap: 4px; margin-top: 12px; padding: 0 0 6px; }
+/* The tray panel's newest artifacts (panelart.js), its Artifacts tab:
+   rows as tall as the agents', the glyph where their icon is */
+.panel-art { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 0 0 6px; }
 .panel-art[hidden] { display: none; }
 .panel-art .row-head { padding: 0 2px 0 4px; }
 .panel-art .pa-all { flex: none; margin-left: auto; }
@@ -1404,7 +1458,10 @@ button.row.lib-mcpfailrow:focus-visible { outline: 2px solid var(--accent); outl
 /* the skill check (skillcheck.js): each finding's kind, file:line and
    words; a warning marked by its tag's dot, never a stripe */
 .lib-scanbox:empty { display: none; }
-.lib-scanbox { flex: none; min-width: 0; }
+/* in an editor's label | value grid it is a row of its own, across both
+   columns: as one cell it took a label's place and moved every field
+   after it over a column (library-check-grid.test.cjs) */
+.lib-scanbox { flex: none; min-width: 0; grid-column: 1 / -1; }
 .lib-skillfile .lib-scanbox { max-height: min(34dvh, 260px); overflow-y: auto; overscroll-behavior: contain; }
 .lib-scan { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .lib-scantitle { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }

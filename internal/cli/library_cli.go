@@ -123,7 +123,7 @@ func libraryCmd(args []string) error {
 		}
 	case "mcp":
 		switch {
-		case len(rest) >= 3 && rest[0] == "add":
+		case len(rest) >= 3 && rest[0] == "add" && !strings.HasPrefix(rest[1], "-"):
 			var cmd, agents []string
 			var o library.ServerOpts
 			if cmd, o, err = library.SplitServerWords(rest[2:]); err != nil {
@@ -281,7 +281,10 @@ func libraryCmd(args []string) error {
 				return nil
 			}
 		case len(rest) == 1 && rest[0] == "update":
-			res, err = library.UpdateSkills()
+			// and the skills a folder taken whole added since (vizmoe42 on X)
+			if res, err = library.UpdateSkills(); err == nil && len(res.Installed) > 0 {
+				fmt.Println(green.Render("✓"), "added from their repositories:", strings.Join(res.Installed, ", "))
+			}
 		case (len(rest) == 2 || len(rest) == 3) && rest[0] == "how":
 			how, agent := rest[1], ""
 			if len(rest) == 3 {

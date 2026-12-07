@@ -290,7 +290,7 @@ func tiny(ctx context.Context, q Provider, proto Protocol, model string) (url, b
 		if q.ZenFreeOnGo(model) && proto != Gemini {
 			// one of Zen's free models an OpenCode Go key lists, asked at
 			// Zen's free tier as the gateway asks it (forwardOnce), and
-			// signed there with the public key (probeOnce); asked at Go
+			// signed there with the user's key (probeOnce); asked at Go
 			// it was refused "isn't included in OpenCode Go" (CorrectRoad
 			// on X, 测试模型)
 			if u := ZenFreeOnGoURL(url, proto); u != "" {
@@ -633,6 +633,9 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 		r.Millis = time.Since(t0).Milliseconds()
 		if err != nil {
 			r.Error = err.Error()
+			if de := (*DecideError)(nil); errors.As(err, &de) {
+				r.Status = de.Status
+			}
 			return r
 		}
 		r.OK, r.Status = true, http.StatusOK
@@ -976,8 +979,9 @@ func (p Provider) testModel(q Provider, proto Protocol, skip ...string) string {
 			for _, m := range pool {
 				if public && !p.OpenCodeFree(m.ID) || !public && p.ZenFreeOnGo(m.ID) {
 					// a Go key is tested on a model Go serves it, never
-					// on one of Zen's free models it lists, which the
-					// public key answers whatever the key (opencode_go_zen.go)
+					// on one of Zen's free models it lists, which is asked
+					// again with the public key when Zen turns the key
+					// away (opencode_go_zen.go)
 					continue
 				}
 				if !p.DecidesModel(m.ID) && !off(p.ID, m.ID) && !slices.Contains(skip, m.ID) && want(m.ID) && sees(m.ID) {
@@ -1289,10 +1293,13 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		// the test is told the error (WaitHeader, plugins#827)
 		req.Header.Set(WaitHeader, strconv.Itoa(int(wait/time.Second)))
 	}
-	if err := p.zenFreeSigner(req).Sign(ctx, req, proto, body); err != nil {
+	if err := p.Sign(ctx, req, proto, body); err != nil {
 		r.Error = err.Error()
 		return r
 	}
+	// the OpenCode account, else the user's key, and what OpenCode's
+	// Console gives it, as the gateway sends it (opencode_account.go)
+	OpenCodeFreeAuth(req)
 	if OpenCodeURL(url) {
 		// gzipped, as the gateway sends it and OpenCode 2.4.3 and later
 		// send theirs (opencode_gzip.go)
@@ -1350,9 +1357,14 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		res, err = RetryZhipuCoding(p, req, res, send)
 	}
 	if err == nil && OpenCodeURL(req.URL.String()) {
+		// one of Zen's free models whose key Zen turned away as a key,
+		// asked again signed out, as the gateway asks it
+		res, err = RetryZenFreePublic(p, proto, req, res, send)
+	}
+	if err == nil && OpenCodeURL(req.URL.String()) {
 		// a free model OpenCode Go turns away ("Model is unavailable",
 		// "isn't included in OpenCode Go") asked at Zen's free tier with
-		// the public key, as the gateway asks it
+		// the user's key, as the gateway asks it
 		res, err = RetryOpenCodeFreeOnZen(p, proto, req, res, send)
 	}
 	if err == nil {

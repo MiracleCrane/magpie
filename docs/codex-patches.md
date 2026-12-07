@@ -1,7 +1,7 @@
 # Codex 补丁维护
 
 此分支是个人使用的 Magpie fork，不是官方发布。源码基线为上游
-`v0.1.5079`。
+`v0.1.5874`。
 
 ## 保留的改动
 
@@ -73,15 +73,16 @@ go test -tags nogui ./internal/gateway -run 'TestResponsesSocket|TestCodexSocket
 
 ## 独立保留的补丁
 
+- Codex 普通回合超窗：只有完整输入、输出前明确报 `context_length_exceeded` 的新用户回合才会在同模型、同账号上原生压缩一次，再发原用户消息；增量、工具续接和侧请求不重放。
 - Codex 压缩：使用目标账户窗口与完整请求的本地估算，在可识别的超长压缩请求发送前优先缩减较老且特别长的工具文本。只缩减重发给模型的旧工具文本，不改原始会话、用户和助手消息、图片与最近 24 条工具结果。不改变普通聊天、凭据或路由账户，也不依赖 Neon 余额。此补丁不实现多轮分段压缩。
-- AGY 周额度：短暂的滚动满额占位不覆盖仍有效的已测周窗口。读到已测新窗口，或原窗口到期时，允许真实换窗。五小时窗不做这项判定。
+- AGY 额度：移除 fork 的重复额度卡入口，使用上游专用入口。旧 `agyQuotaCards` 选项停用，不迁移或删除账号和历史。独立的 AGY 周额度保护继续保留：短暂的滚动满额占位不覆盖仍有效的已测周窗口；读到已测新窗口或原窗口到期时，允许换窗。五小时窗不做这项判定。
 - AGY 社区插件超时：仅归档旧版本的 [AGY CLI 0.1.121 补丁](../build/windows/patches/agy-cli-0.1.121-usage-timeout.patch)。在对应插件目录先运行 `git apply --check <补丁路径>`，再运行 `git apply <补丁路径>`。直查限时仍为 5 秒，总预算提高到 18 秒。补丁不嵌入 Magpie.exe，禁止直接套到新版插件；新插件需单独验证。
 
 回归使用本地模拟上游；示例中不含聊天记录。旧会话端到端需要单独验收。
 
 ```text
 go test ./internal/gateway -run 'TestCodexNativeCompactRetriesOversizedHistory|TestRoutedCodexCompactRetriesWithoutChangingAccounts|TestCodexCompactPreflight|TestCodexCompactTooLarge' -count=1
-go test ./internal/provider -run 'TestQuotaStale|TestAGYRollingWeek' -count=1
+go test ./internal/provider -run 'TestAgyAutoReadsTheAccountAgyIsOn|TestAgyUsageReadWhenAsked|TestAgyCardHasQuotaHistory|TestQuotaStale|TestAGYRollingWeek' -count=1
 ```
 
 已有传输补丁：无帧 1011 后同后端、账户、会话和模型短暂优先走 HTTP；同次重试不因冷却到期切回，健康连接正常复用。大请求仍是一个 WebSocket 文本消息，按 16 KiB 分片写入，由上游的长驻读循环独占读取、处理 Ping；本地补丁在上传期间有界暂存提前到达的响应帧。诊断记录关闭状态以及中断处理阶段耗时，不记录正文或凭据。
